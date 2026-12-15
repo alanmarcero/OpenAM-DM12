@@ -115,6 +115,30 @@ void testV6AndV7SingleAndEditDumps()
     check(v7Edit.size() == 289, "v7 edit buffer dump must be 289 bytes");
     check(parseSingleSyxMessage(v7Edit.data(), v7Edit.size(), parsed, &isEdit), "Parse v7 edit buffer");
     check(isEdit && parsed.raw == p.raw, "v7 edit buffer bit-exact");
+
+    // Zero-alloc real-time parser parity on v6/v7 single & edit buffer dumps
+    Dm12Program parsedNoAlloc;
+    bool isEditNoAlloc = false;
+    check(parseSingleSyxMessageNoAlloc(v6Single.data(), v6Single.size(), parsedNoAlloc, &isEditNoAlloc),
+          "NoAlloc parse v6 single dump");
+    check(!isEditNoAlloc && parsedNoAlloc.raw == p.raw, "NoAlloc v6 single dump bit-exact");
+    check(parseSingleSyxMessageNoAlloc(v7Single.data(), v7Single.size(), parsedNoAlloc, &isEditNoAlloc),
+          "NoAlloc parse v7 single dump");
+    check(!isEditNoAlloc && parsedNoAlloc.raw == p.raw, "NoAlloc v7 single dump bit-exact");
+    check(parseSingleSyxMessageNoAlloc(v7Edit.data(), v7Edit.size(), parsedNoAlloc, &isEditNoAlloc),
+          "NoAlloc parse v7 edit dump");
+    check(isEditNoAlloc && parsedNoAlloc.raw == p.raw, "NoAlloc v7 edit dump bit-exact");
+
+    // FNV-1a contentHash() stability & sensitivity to FX bytes and v7Tail
+    const uint64_t h1 = p.contentHash();
+    const uint64_t h2 = parsedNoAlloc.contentHash();
+    check(h1 == h2 && h1 != 0, "contentHash must be identical for bit-exact copies");
+    Dm12Program pFxMod = p;
+    pFxMod.set(P_FX_START + 5, static_cast<uint8_t>(p.get(P_FX_START + 5) ^ 1u));
+    check(pFxMod.contentHash() != h1, "contentHash must cover FX bytes 165..222");
+    Dm12Program pTailMod = p;
+    pTailMod.v7Tail[2] ^= 1u;
+    check(pTailMod.contentHash() != h1, "contentHash must cover v7Tail bytes");
 }
 
 void testMalformedAndFuzzedSyx()

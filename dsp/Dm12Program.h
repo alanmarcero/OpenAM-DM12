@@ -362,6 +362,8 @@ struct Dm12Program {
     int modDepthSigned(int slot) const noexcept { return static_cast<int>(raw[P_MOD1_DEP + slot * 3]) - 128; }
     void setModSlot(int slot, uint8_t src, uint8_t dst, int depthSigned) noexcept;
 
+    uint64_t contentHash() const noexcept;
+
     static Dm12Program initProgram();
 };
 
@@ -391,7 +393,8 @@ double seqClockBeatsPerStep(int div) noexcept;
 double arpClockBeatsPerStep(int div) noexcept;
 double lfoSyncBeatsPerCycle(int div) noexcept;
 
-// Format a parameter value in hardware-accurate LCD units
+// Format / parse a parameter value in hardware-accurate LCD units
 std::string formatParamValue(int offset, uint8_t rawValue);
+bool parseParamValue(int offset, const std::string &text, int &outValue);
 
 } // namespace dm12

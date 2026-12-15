@@ -25,18 +25,34 @@ inline float evalCurveNorm(float t, float curveNorm)
 {
     const float u = std::clamp(t, 0.0f, 1.0f);
     const float c = std::clamp(curveNorm, -1.0f, 1.0f);
-    if (std::abs(c) < 0.01f) return u;
+    if (std::abs(c) < 0.01f) {
+        return u;
+    }
     const float k = c * 3.8f;
-    if (k > 0.0f) return (1.0f + k) * u / (1.0f + k * u);
+    if (k > 0.0f) {
+        return (1.0f + k) * u / (1.0f + k * u);
+    }
     const float ak = -k;
     return u / (1.0f + ak * (1.0f - u));
+}
+
+int ctrlSeqHeaderParamForIndex(int idx) noexcept
+{
+    switch (idx) {
+        case 0: return dm12::P_SEQ_ENABLE;
+        case 1: return dm12::P_SEQ_LENGTH;
+        case 2: return dm12::P_SEQ_CLOCK;
+        case 3: return dm12::P_SEQ_SLEW;
+        case 4: return dm12::P_SEQ_SWING;
+        case 5: return dm12::P_SEQ_KEY_LOOP;
+        default: return -1;
+    }
 }
 
 void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
                       const OpenAmDm12Processor &proc, int envIdx,
                       const juce::String &title, bool highlight)
 {
-    // Header strip for mini envelope box
     const auto hdr = box.removeFromTop(10.0f);
     g.setColour(highlight ? kLcdInk : kLcdInkMid);
     g.fillRect(hdr);
@@ -54,6 +70,7 @@ void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
     const float r = std::max(0.08f, static_cast<float>(proc.getRawParam(base + 3)) / 255.0f);
     const float ac = (static_cast<float>(proc.getRawParam(base + 5)) - 128.0f) / 127.0f;
     const float dc = (static_cast<float>(proc.getRawParam(base + 6)) - 128.0f) / 127.0f;
+    const float sc = (static_cast<float>(proc.getRawParam(base + 7)) - 128.0f) / 127.0f;
     const float rc = (static_cast<float>(proc.getRawParam(base + 8)) - 128.0f) / 127.0f;
 
     const auto plot = box.reduced(1.5f, 1.5f);
@@ -81,10 +98,21 @@ void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
         const float lvl = 1.0f + (s - 1.0f) * evalCurveNorm(t, dc);
         envPath.lineTo(x0 + wA + t * wD, yBot - lvl * h);
     }
-    envPath.lineTo(x0 + wA + wD + wS, yBot - s * h);
+
+    // Sustain slope driven by SUS_CURVE (base + 7): center 128 = flat, >128 rises toward 1.0, <128 decays toward 0.0
+    const float sTarget = (sc >= 0.0f) ? (s + (1.0f - s) * sc * 0.85f)
+                                       : (s * (1.0f + sc * 0.85f));
+    const float sEnd = std::clamp(sTarget, 0.0f, 1.0f);
     for (int i = 1; i <= kSegPts; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(kSegPts);
-        const float lvl = s * (1.0f - evalCurveNorm(t, rc));
+        const float shaped = (std::abs(sc) > 0.05f) ? evalCurveNorm(t, sc * 0.5f) : t;
+        const float lvl = s + (sEnd - s) * shaped;
+        envPath.lineTo(x0 + wA + wD + t * wS, yBot - lvl * h);
+    }
+
+    for (int i = 1; i <= kSegPts; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSegPts);
+        const float lvl = sEnd * (1.0f - evalCurveNorm(t, rc));
         envPath.lineTo(x0 + wA + wD + wS + t * wR, yBot - lvl * h);
     }
 
@@ -99,7 +127,8 @@ void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
 }
 
 void drawWaveformPlot(juce::Graphics &g, juce::Rectangle<float> box,
-                      const OpenAmDm12Processor &proc, const dm12::Telemetry &telem)
+                      const OpenAmDm12Processor &proc, const dm12::Telemetry &telem,
+                      bool reducedMotion)
 {
     g.setColour(kLcdInk.withAlpha(0.28f));
     g.drawRect(box, 0.7f);
@@ -112,10 +141,9 @@ void drawWaveformPlot(juce::Graphics &g, juce::Rectangle<float> box,
 
     const int lastOff = proc.getLastEditedParamOffset();
     const int shape = proc.getRawParam(dm12::P_LFO1_SHAPE);
-    const float phaseShift = telem.lfo1Phase;
+    const float phaseShift = reducedMotion ? 0.0f : telem.lfo1Phase;
     const float detuneNorm = static_cast<float>(proc.getRawParam(dm12::P_UNISON_DETUNE)) / 255.0f;
 
-    // Signature DeepMind 12 multi-phase hatched sine / LFO wave visualization!
     const int numLines = (lastOff == dm12::P_UNISON_DETUNE || proc.getRawParam(dm12::P_POLY_MODE) != dm12::POLY_36) ? 7 : 3;
     for (int k = 0; k < numLines; ++k) {
         const float spread = (numLines > 1)
@@ -160,7 +188,7 @@ void drawWaveformPlot(juce::Graphics &g, juce::Rectangle<float> box,
 
 void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
                     const OpenAmDm12Processor &proc, const Dm12LcdState &state,
-                    const dm12::Telemetry &telem)
+                    const dm12::Telemetry &telem, bool reducedMotion)
 {
     const auto prog = proc.getCurrentProgramCopy();
     const auto stored = proc.getStoredProgramCopy();
@@ -168,7 +196,6 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     const int slotIdx = proc.getCurrentSlotIndex();
     const char bankLetter = static_cast<char>('A' + (bankIdx % 8));
 
-    // Row 1: Inverted dark top program bar ("A-001 *Velvet Juno Pad")
     const auto topBar = glass.removeFromTop(14.0f);
     g.setColour(kLcdInk);
     g.fillRect(topBar);
@@ -180,12 +207,10 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         bankLetter, slotIdx + 1, star.toRawUTF8(), prog.name().c_str());
     g.drawText(slotStr, topBar.reduced(3.0f, 0.0f), juce::Justification::centredLeft, true);
 
-    // Subtle browser hint glyph on right of top bar
     g.setFont(Fonts::instance().makeMono(7.5f));
     g.setColour(kLcdBgBot.withAlpha(0.85f));
     g.drawText("[LIST]", topBar.reduced(2.0f, 0.0f), juce::Justification::centredRight);
 
-    // Row 2: Category | SEQ/ARP status | BPM
     const auto metaBar = glass.removeFromTop(11.0f);
     g.setColour(kLcdInk);
     g.setFont(Fonts::instance().makeMono(7.6f));
@@ -199,7 +224,6 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     g.setColour(kLcdInk.withAlpha(0.35f));
     g.drawHorizontalLine(static_cast<int>(metaBar.getBottom()), glass.getX(), glass.getRight());
 
-    // Bottom inverted live parameter readout bar
     const auto botBar = glass.removeFromBottom(14.0f);
     g.setColour(kLcdInk);
     g.fillRect(botBar);
@@ -219,7 +243,6 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         g.drawText(valStr, botBar.reduced(3.0f, 0.0f), juce::Justification::centredLeft, true);
     }
 
-    // Middle-bottom 3 mini envelope graphs (VCA ENV | VCF ENV | MOD ENV)
     const auto envArea = glass.removeFromBottom(36.0f).reduced(2.0f, 1.5f);
     const float envW = envArea.getWidth() / 3.0f;
     drawMiniEnvGraph(g, juce::Rectangle<float>(envArea.getX(), envArea.getY(), envW - 1.0f, envArea.getHeight()),
@@ -229,12 +252,10 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     drawMiniEnvGraph(g, juce::Rectangle<float>(envArea.getX() + envW * 2.0f + 1.0f, envArea.getY(), envW - 1.0f, envArea.getHeight()),
                      proc, 2, "MOD ENV", state.selectedEnv == 2);
 
-    // Middle-top: Left badges (POLY/UNI + CUR/STO values) + Right animated waveform plot
     const auto midArea = glass.reduced(2.0f, 2.0f);
     const auto leftCol = midArea.withWidth(38.0f);
     const auto rightPlot = midArea.withTrimmedLeft(40.0f);
 
-    // POLY/UNI box & CUR/STO byte numbers (matching authentic DeepMind 12 PROG display!)
     g.setColour(kLcdInk.withAlpha(0.4f));
     g.drawRect(leftCol.withHeight(19.0f), 0.7f);
     g.setFont(Fonts::instance().makeMono(7.5f));
@@ -253,7 +274,7 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     g.drawText(juce::String::formatted("%3d", static_cast<int>(stoByte)),
                leftCol.withTop(leftCol.getBottom() - 9.0f).withHeight(9.0f), juce::Justification::centred);
 
-    drawWaveformPlot(g, rightPlot, proc, telem);
+    drawWaveformPlot(g, rightPlot, proc, telem, reducedMotion);
 }
 
 void drawModMatrixScreen(juce::Graphics &g, juce::Rectangle<float> glass,
@@ -316,7 +337,6 @@ void drawModMatrixScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         g.drawText(dm12::modDestName(dst), rDst.reduced(1.0f, 0.0f), juce::Justification::centredLeft, false);
 
         const bool invP = highlightCell(rDep, 2);
-        // Compact bipolar bar + numeric readout
         const float midX = rDep.getCentreX();
         const float barW = (static_cast<float>(dep) / 128.0f) * (rDep.getWidth() * 0.45f);
         g.setColour(invP ? kLcdBgTop.withAlpha(0.35f) : kLcdInkMid.withAlpha(0.4f));
@@ -333,7 +353,7 @@ void drawModMatrixScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     g.fillRect(bot);
     g.setFont(Fonts::instance().makeMono(7.2f));
     g.setColour(kLcdBgTop);
-    g.drawText("CLICK CELL | DIAL/SCROLL EDIT", bot.reduced(2.0f, 0.0f), juce::Justification::centred);
+    g.drawText("CLICK CELL | R-CLK MENU", bot.reduced(2.0f, 0.0f), juce::Justification::centred);
 }
 
 void drawCtrlSeqScreen(juce::Graphics &g, juce::Rectangle<float> glass,
@@ -343,29 +363,56 @@ void drawCtrlSeqScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     const auto hdr = glass.removeFromTop(13.0f);
     g.setColour(kLcdInk);
     g.fillRect(hdr);
-    g.setFont(Fonts::instance().makeMono(8.3f));
-    g.setColour(kLcdBgTop);
+
     const bool seqOn = proc.getRawParam(dm12::P_SEQ_ENABLE) != 0;
     const int len = static_cast<int>(proc.getRawParam(dm12::P_SEQ_LENGTH)) + 1;
     const juce::String clk = dm12::seqClockName(proc.getRawParam(dm12::P_SEQ_CLOCK));
-    g.drawText(juce::String("CTRL SEQ ") + (seqOn ? "[ON] " : "[OFF] ") + juce::String(len) + "st " + clk,
-               hdr.reduced(3.0f, 0.0f), juce::Justification::centredLeft);
 
-    // Quick toggle row
+    // Three clickable header chips: [ON/OFF] | [LEN] | [CLK]
+    const float thirdW = hdr.getWidth() / 3.0f;
+    const juce::String hdrTxts[3] = {
+        seqOn ? "SEQ:ON" : "SEQ:OFF",
+        juce::String::formatted("LEN:%02d", len),
+        "CLK:" + clk
+    };
+    g.setFont(Fonts::instance().makeMono(7.5f));
+    for (int i = 0; i < 3; ++i) {
+        const auto cell = juce::Rectangle<float>(hdr.getX() + static_cast<float>(i) * thirdW, hdr.getY(), thirdW, hdr.getHeight());
+        const bool foc = (state.ctrlSeqHeaderFocus == i);
+        if (foc) {
+            g.setColour(kLcdBgTop);
+            g.fillRect(cell.reduced(1.0f, 1.0f));
+        }
+        g.setColour(foc ? kLcdInk : kLcdBgTop);
+        g.drawText(hdrTxts[i], cell.reduced(1.0f, 0.0f), juce::Justification::centred, false);
+    }
+
+    // Three clickable sub-bar chips: [SLW] | [SWG] | [MODE]
     const auto subBar = glass.removeFromTop(12.0f);
-    g.setFont(Fonts::instance().makeMono(7.3f));
-    g.setColour(kLcdInk);
     const int slew = proc.getRawParam(dm12::P_SEQ_SLEW);
     const int swing = 50 + std::min<int>(proc.getRawParam(dm12::P_SEQ_SWING), 25);
     const juce::String modeStr = dm12::seqKeyLoopName(proc.getRawParam(dm12::P_SEQ_KEY_LOOP));
-    g.drawText(juce::String::formatted("SLW:%d SWG:%d%% %s", slew, swing, modeStr.toRawUTF8()),
-               subBar.reduced(3.0f, 0.0f), juce::Justification::centredLeft);
+    const juce::String subTxts[3] = {
+        juce::String::formatted("SLW:%d", slew),
+        juce::String::formatted("SWG:%d%%", swing),
+        modeStr
+    };
+    g.setFont(Fonts::instance().makeMono(7.2f));
+    for (int i = 0; i < 3; ++i) {
+        const auto cell = juce::Rectangle<float>(subBar.getX() + static_cast<float>(i) * thirdW, subBar.getY(), thirdW, subBar.getHeight());
+        const bool foc = (state.ctrlSeqHeaderFocus == (i + 3));
+        if (foc) {
+            g.setColour(kLcdInk);
+            g.fillRect(cell.reduced(0.5f, 0.5f));
+        }
+        g.setColour(foc ? kLcdBgTop : kLcdInk);
+        g.drawText(subTxts[i], cell.reduced(1.0f, 0.0f), juce::Justification::centred, false);
+    }
     g.setColour(kLcdInk.withAlpha(0.35f));
     g.drawHorizontalLine(static_cast<int>(subBar.getBottom()), glass.getX(), glass.getRight());
 
     const auto bot = glass.removeFromBottom(12.0f);
 
-    // 32-step interactive bipolar bar editor!
     const auto chart = glass.reduced(3.0f, 4.0f);
     const float midY = chart.getCentreY();
     g.setColour(kLcdInk.withAlpha(0.35f));
@@ -376,7 +423,7 @@ void drawCtrlSeqScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         const float sx = chart.getX() + static_cast<float>(s) * stepW;
         const bool inRange = (s < len);
         const bool isPlayhead = seqOn && (telem.seqCurrentStep == s);
-        const bool isSelected = (state.selectedRow == s);
+        const bool isSelected = (state.ctrlSeqHeaderFocus < 0 && state.selectedRow == s);
         const uint8_t raw = proc.getRawParam(dm12::P_SEQ_STEP1 + s);
 
         if (isPlayhead) {
@@ -385,7 +432,6 @@ void drawCtrlSeqScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         }
 
         if (raw == 0) {
-            // SKIP step marker ('x' at midline)
             g.setColour(inRange ? kLcdInkMid : kLcdInkLight);
             g.drawLine(sx + 0.8f, midY - 2.0f, sx + stepW - 0.8f, midY + 2.0f, 0.8f);
             g.drawLine(sx + 0.8f, midY + 2.0f, sx + stepW - 0.8f, midY - 2.0f, 0.8f);
@@ -403,10 +449,17 @@ void drawCtrlSeqScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     g.fillRect(bot);
     g.setFont(Fonts::instance().makeMono(7.2f));
     g.setColour(kLcdBgTop);
-    const int selStep = std::clamp(state.selectedRow, 0, 31);
-    g.drawText(juce::String::formatted("STEP %02d: %s  (DRAG/R-CLK SKIP)",
-               selStep + 1, dm12::formatParamValue(dm12::P_SEQ_STEP1 + selStep, proc.getRawParam(dm12::P_SEQ_STEP1 + selStep)).c_str()),
-               bot.reduced(2.0f, 0.0f), juce::Justification::centredLeft, true);
+    if (state.ctrlSeqHeaderFocus >= 0) {
+        const int off = ctrlSeqHeaderParamForIndex(state.ctrlSeqHeaderFocus);
+        const auto &meta = dm12::paramMeta(off);
+        g.drawText(juce::String(meta.name) + ": " + dm12::formatParamValue(off, proc.getRawParam(off)) + " (DIAL/+/-)",
+                   bot.reduced(2.0f, 0.0f), juce::Justification::centredLeft, true);
+    } else {
+        const int selStep = std::clamp(state.selectedRow, 0, 31);
+        g.drawText(juce::String::formatted("STEP %02d: %s  (R-CLK SKIP)",
+                   selStep + 1, dm12::formatParamValue(dm12::P_SEQ_STEP1 + selStep, proc.getRawParam(dm12::P_SEQ_STEP1 + selStep)).c_str()),
+                   bot.reduced(2.0f, 0.0f), juce::Justification::centredLeft, true);
+    }
 }
 
 void drawFxBypassedScreen(juce::Graphics &g, juce::Rectangle<float> glass, const OpenAmDm12Processor &proc)
@@ -429,7 +482,6 @@ void drawFxBypassedScreen(juce::Graphics &g, juce::Rectangle<float> glass, const
     g.drawText("SysEx FX bytes 165..222", glass.removeFromTop(11.0f).reduced(4.0f, 0.0f), juce::Justification::centred);
     g.drawText("preserved 100% bit-exact.", glass.removeFromTop(11.0f).reduced(4.0f, 0.0f), juce::Justification::centred);
 
-    // Show stored FX slot IDs from the .syx file for reference
     const auto box = glass.reduced(5.0f, 4.0f).withHeight(34.0f);
     g.setColour(kLcdInk.withAlpha(0.35f));
     g.drawRect(box, 0.7f);
@@ -516,8 +568,10 @@ void drawMenuListScreen(juce::Graphics &g, juce::Rectangle<float> glass,
                     const auto cur = proc.getCurrentProgramCopy();
                     const auto sto = proc.getStoredProgramCopy();
                     int diffs = 0;
-                    for (int k = 0; k < dm12::P_FX_START; ++k) {
-                        if (cur.raw[static_cast<size_t>(k)] != sto.raw[static_cast<size_t>(k)]) ++diffs;
+                    for (int k = 0; k < dm12::RAW_PROGRAM_SIZE; ++k) {
+                        if (dm12::isSynthParam(k) && cur.raw[static_cast<size_t>(k)] != sto.raw[static_cast<size_t>(k)]) {
+                            ++diffs;
+                        }
                     }
                     valStr = juce::String(diffs) + " DIFFS";
                     break;
@@ -546,6 +600,7 @@ void Dm12LcdState::setPage(LcdPage p)
     if (page != p) {
         page = p;
         selectedRow = 0;
+        ctrlSeqHeaderFocus = -1;
     }
 }
 
@@ -570,6 +625,12 @@ std::vector<LcdMenuItem> Dm12LcdState::getMenuItemsForCurrentPage() const
                 {"SWING",       dm12::P_ARP_SWING, 0},
                 {"HOLD",        dm12::P_ARP_HOLD, 0},
                 {"KEY SYNC",    dm12::P_ARP_KEY_SYNC, 0},
+                {"SEQ ON/OFF",  dm12::P_SEQ_ENABLE, 0},
+                {"SEQ LENGTH",  dm12::P_SEQ_LENGTH, 0},
+                {"SEQ CLOCK",   dm12::P_SEQ_CLOCK, 0},
+                {"SEQ SLEW",    dm12::P_SEQ_SLEW, 0},
+                {"SEQ SWING",   dm12::P_SEQ_SWING, 0},
+                {"SEQ MODE",    dm12::P_SEQ_KEY_LOOP, 0},
                 {"CTRL SEQ",    -1, 14},
             };
         case LcdPage::Lfo1Edit:
@@ -646,6 +707,10 @@ std::vector<LcdMenuItem> Dm12LcdState::getMenuItemsForCurrentPage() const
             const int base = dm12::P_ENV1_A + selectedEnv * 9;
             return {
                 {"TRIG SRC",    base + 4, 0},
+                {"ATTACK",      base + 0, 0},
+                {"DECAY",       base + 1, 0},
+                {"SUSTAIN",     base + 2, 0},
+                {"RELEASE",     base + 3, 0},
                 {"ATK CURVE",   base + 5, 0},
                 {"DEC CURVE",   base + 6, 0},
                 {"SUS CURVE",   base + 7, 0},
@@ -687,6 +752,12 @@ int Dm12LcdState::getSelectedParamOffset(const OpenAmDm12Processor &proc) const
         return dm12::P_MOD1_SRC + slot * 3 + std::clamp(modColumn, 0, 2);
     }
     if (page == LcdPage::CtrlSeq) {
+        if (ctrlSeqHeaderFocus >= 0) {
+            const int hdrOff = ctrlSeqHeaderParamForIndex(ctrlSeqHeaderFocus);
+            if (hdrOff >= 0) {
+                return hdrOff;
+            }
+        }
         return dm12::P_SEQ_STEP1 + std::clamp(selectedRow, 0, dm12::NUM_SEQ_STEPS - 1);
     }
     const auto items = getMenuItemsForCurrentPage();
@@ -703,9 +774,9 @@ void drawGraphicLcd(juce::Graphics &g,
                     juce::Rectangle<float> lcdBezelRect,
                     const OpenAmDm12Processor &proc,
                     const Dm12LcdState &state,
-                    const dm12::Telemetry &telem)
+                    const dm12::Telemetry &telem,
+                    bool reducedMotion)
 {
-    // Recessed glossy dark bezel around LCD window
     g.setColour(juce::Colour(0xFF07080A));
     g.fillRoundedRectangle(lcdBezelRect, 4.0f);
     g.setColour(juce::Colour(0xFF4F555E).withAlpha(0.65f));
@@ -713,11 +784,9 @@ void drawGraphicLcd(juce::Graphics &g,
 
     const auto glass = lcdGlassFromBezel(lcdBezelRect);
 
-    // Subtle cool-white outer backlight halo spilling slightly onto inner bezel
     g.setColour(juce::Colour(0xFFD6EAFF).withAlpha(0.18f));
     g.fillRoundedRectangle(glass.expanded(1.5f), 2.5f);
 
-    // Luminous monochrome backlit LCD background gradient
     juce::ColourGradient lcdBg(kLcdBgTop, glass.getCentreX(), glass.getY(),
                                kLcdBgBot, glass.getCentreX(), glass.getBottom(), false);
     g.setGradientFill(lcdBg);
@@ -726,27 +795,85 @@ void drawGraphicLcd(juce::Graphics &g,
     g.saveState();
     g.reduceClipRegion(glass.toNearestInt());
 
-    // Inner recessed glass shadow along top & left edges
     g.setColour(juce::Colours::black.withAlpha(0.22f));
     g.drawHorizontalLine(static_cast<int>(glass.getY()), glass.getX(), glass.getRight());
     g.drawVerticalLine(static_cast<int>(glass.getX()), glass.getY(), glass.getBottom());
 
     auto content = glass.reduced(1.0f, 1.0f);
     switch (state.page) {
-        case LcdPage::Prog:       drawProgScreen(g, content, proc, state, telem); break;
+        case LcdPage::Prog:       drawProgScreen(g, content, proc, state, telem, reducedMotion); break;
         case LcdPage::ModMatrix:  drawModMatrixScreen(g, content, proc, state); break;
         case LcdPage::CtrlSeq:    drawCtrlSeqScreen(g, content, proc, state, telem); break;
         case LcdPage::FxBypassed: drawFxBypassedScreen(g, content, proc); break;
         default:                  drawMenuListScreen(g, content, proc, state); break;
     }
 
-    // Subtle matte glass reflection sheen diagonally across top-left corner
     juce::ColourGradient sheen(juce::Colours::white.withAlpha(0.13f), glass.getX(), glass.getY(),
                                juce::Colours::transparentWhite, glass.getCentreX() + 20.0f, glass.getCentreY() + 10.0f, false);
     g.setGradientFill(sheen);
     g.fillRect(glass);
 
     g.restoreState();
+}
+
+int hitTestLcdParamOffset(juce::Point<float> pos,
+                          juce::Rectangle<float> lcdBezelRect,
+                          const OpenAmDm12Processor &,
+                          const Dm12LcdState &state)
+{
+    const auto glass = lcdGlassFromBezel(lcdBezelRect);
+    if (!glass.contains(pos)) {
+        return -1;
+    }
+    const auto content = glass.reduced(1.0f, 1.0f);
+
+    if (state.page == LcdPage::ModMatrix) {
+        const float listTop = content.getY() + 23.0f;
+        const float listH = content.getHeight() - 34.0f;
+        if (pos.y < listTop || pos.y >= listTop + listH) {
+            return -1;
+        }
+        const int row = std::clamp(static_cast<int>(((pos.y - listTop) / listH) * 8.0f), 0, 7);
+        const float dx = pos.x - content.getX();
+        const int col = (dx < 58.0f) ? 0 : (dx < 106.0f ? 1 : 2);
+        return dm12::P_MOD1_SRC + row * 3 + col;
+    }
+
+    if (state.page == LcdPage::CtrlSeq) {
+        const float thirdW = content.getWidth() / 3.0f;
+        const int col = std::clamp(static_cast<int>((pos.x - content.getX()) / std::max(1.0f, thirdW)), 0, 2);
+        if (pos.y < content.getY() + 13.0f) {
+            return ctrlSeqHeaderParamForIndex(col);
+        }
+        if (pos.y < content.getY() + 25.0f) {
+            return ctrlSeqHeaderParamForIndex(col + 3);
+        }
+        const auto chart = content.withTrimmedTop(25.0f).withTrimmedBottom(12.0f).reduced(3.0f, 4.0f);
+        if (chart.contains(pos)) {
+            const int step = std::clamp(static_cast<int>(((pos.x - chart.getX()) / chart.getWidth()) * 32.0f), 0, 31);
+            return dm12::P_SEQ_STEP1 + step;
+        }
+        return -1;
+    }
+
+    const auto items = state.getMenuItemsForCurrentPage();
+    if (items.empty()) {
+        return -1;
+    }
+    const float listTop = content.getY() + 14.0f;
+    const float listH = content.getHeight() - 26.0f;
+    if (pos.y < listTop || pos.y >= listTop + listH) {
+        return -1;
+    }
+    constexpr int kMaxVis = 7;
+    const int curSel = std::clamp(state.selectedRow, 0, static_cast<int>(items.size()) - 1);
+    const int startIdx = std::clamp(curSel - kMaxVis / 2, 0, std::max(0, static_cast<int>(items.size()) - kMaxVis));
+    const int visRow = static_cast<int>(((pos.y - listTop) / listH) * static_cast<float>(kMaxVis));
+    const int clicked = startIdx + visRow;
+    if (clicked < 0 || clicked >= static_cast<int>(items.size())) {
+        return -1;
+    }
+    return items[static_cast<size_t>(clicked)].paramOffset;
 }
 
 bool handleLcdMouseDown(juce::Point<float> pos,
@@ -765,12 +892,12 @@ bool handleLcdMouseDown(juce::Point<float> pos,
     const auto content = glass.reduced(1.0f, 1.0f);
 
     if (state.page == LcdPage::Prog) {
-        // Clicking the top patch name bar opens the categorized Preset & .syx Bank Browser!
         if (pos.y < content.getY() + 26.0f) {
-            if (onOpenBrowser) onOpenBrowser();
+            if (!rightClick && onOpenBrowser) {
+                onOpenBrowser();
+            }
             return true;
         }
-        // Clicking one of the 3 mini envelopes selects VCA/VCF/MOD Env directly
         if (pos.y > content.getBottom() - 52.0f && pos.y < content.getBottom() - 14.0f) {
             const float rel = (pos.x - content.getX()) / std::max(1.0f, content.getWidth());
             state.selectedEnv = std::clamp(static_cast<int>(rel * 3.0f), 0, 2);
@@ -789,22 +916,32 @@ bool handleLcdMouseDown(juce::Point<float> pos,
             if (dx < 58.0f) state.modColumn = 0;
             else if (dx < 106.0f) state.modColumn = 1;
             else state.modColumn = 2;
-            if (rightClick) {
-                if (state.modColumn == 2) proc.setRawParamFromUi(dm12::P_MOD1_DEP + row * 3, 128);
-                else proc.setRawParamFromUi(dm12::P_MOD1_SRC + row * 3 + state.modColumn, 0);
-            }
         }
         return true;
     }
 
     if (state.page == LcdPage::CtrlSeq) {
-        // Clicking header toggles Seq Enable
-        if (pos.y < content.getY() + 14.0f) {
-            proc.setRawParamFromUi(dm12::P_SEQ_ENABLE, proc.getRawParam(dm12::P_SEQ_ENABLE) ? 0 : 1);
+        const float thirdW = content.getWidth() / 3.0f;
+        const int col = std::clamp(static_cast<int>((pos.x - content.getX()) / std::max(1.0f, thirdW)), 0, 2);
+        if (pos.y < content.getY() + 13.0f) {
+            state.ctrlSeqHeaderFocus = col;
+            if (!rightClick && col == 0) {
+                proc.setRawParamFromUi(dm12::P_SEQ_ENABLE, proc.getRawParam(dm12::P_SEQ_ENABLE) ? 0 : 1);
+            }
             return true;
         }
+        if (pos.y < content.getY() + 25.0f) {
+            state.ctrlSeqHeaderFocus = col + 3;
+            if (!rightClick && col == 2) {
+                const uint8_t cur = proc.getRawParam(dm12::P_SEQ_KEY_LOOP);
+                proc.setRawParamFromUi(dm12::P_SEQ_KEY_LOOP, static_cast<uint8_t>((cur + 1) % 3));
+            }
+            return true;
+        }
+
         const auto chart = content.withTrimmedTop(25.0f).withTrimmedBottom(12.0f).reduced(3.0f, 4.0f);
         if (chart.contains(pos)) {
+            state.ctrlSeqHeaderFocus = -1;
             const int step = std::clamp(static_cast<int>(((pos.x - chart.getX()) / chart.getWidth()) * 32.0f), 0, 31);
             state.selectedRow = step;
             if (rightClick) {
@@ -819,7 +956,6 @@ bool handleLcdMouseDown(juce::Point<float> pos,
         return true;
     }
 
-    // Standard menu list page
     const auto items = state.getMenuItemsForCurrentPage();
     if (!items.empty()) {
         const float listTop = content.getY() + 14.0f;
@@ -834,10 +970,9 @@ bool handleLcdMouseDown(juce::Point<float> pos,
                 const bool alreadySelected = (clicked == state.selectedRow);
                 state.selectedRow = clicked;
                 const auto &item = items[static_cast<size_t>(clicked)];
-                if (item.customAction != 0) {
+                if (!rightClick && item.customAction != 0) {
                     if (onGlobalAction) onGlobalAction(item.customAction);
-                } else if (alreadySelected && item.paramOffset >= 0) {
-                    // Clicking an already-selected row cycles small enums / toggles
+                } else if (!rightClick && alreadySelected && item.paramOffset >= 0) {
                     const auto &m = dm12::paramMeta(item.paramOffset);
                     if (m.maxVal - m.minVal <= 16 && !m.isSignedInt8) {
                         const int cur = proc.getRawParam(item.paramOffset);
@@ -851,12 +986,31 @@ bool handleLcdMouseDown(juce::Point<float> pos,
     return true;
 }
 
+bool handleLcdDoubleClick(juce::Point<float> pos,
+                          juce::Rectangle<float> lcdBezelRect,
+                          Dm12LcdState &state)
+{
+    const auto glass = lcdGlassFromBezel(lcdBezelRect);
+    if (!glass.contains(pos) || state.page != LcdPage::Prog) {
+        return false;
+    }
+    const auto content = glass.reduced(1.0f, 1.0f);
+    if (pos.y > content.getBottom() - 52.0f && pos.y < content.getBottom() - 14.0f) {
+        const float rel = (pos.x - content.getX()) / std::max(1.0f, content.getWidth());
+        state.selectedEnv = std::clamp(static_cast<int>(rel * 3.0f), 0, 2);
+        state.setPage(LcdPage::EnvEdit);
+        return true;
+    }
+    return false;
+}
+
 bool handleLcdMouseDrag(juce::Point<float> pos,
                         juce::Rectangle<float> lcdBezelRect,
+                        bool rightButtonDown,
                         OpenAmDm12Processor &proc,
                         Dm12LcdState &state)
 {
-    if (state.page != LcdPage::CtrlSeq) {
+    if (rightButtonDown || state.page != LcdPage::CtrlSeq || state.ctrlSeqHeaderFocus >= 0) {
         return false;
     }
     const auto glass = lcdGlassFromBezel(lcdBezelRect);

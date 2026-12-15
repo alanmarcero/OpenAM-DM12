@@ -3,6 +3,7 @@
 #include "Dm12Syx.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace dm12 {
@@ -36,10 +37,11 @@ std::vector<uint8_t> pack7Bit(const uint8_t *raw, size_t rawLen)
     return out;
 }
 
-bool unpack7Bit(const uint8_t *packed, size_t packedLen, std::vector<uint8_t> &rawOut)
+bool unpack7BitNoAlloc(const uint8_t *packed, size_t packedLen,
+                       uint8_t *rawOut, size_t maxRawLen, size_t &outLen) noexcept
 {
-    rawOut.clear();
-    if (!packed || packedLen == 0) {
+    outLen = 0;
+    if (!packed || !rawOut || packedLen == 0) {
         return false;
     }
 
@@ -55,23 +57,46 @@ bool unpack7Bit(const uint8_t *packed, size_t packedLen, std::vector<uint8_t> &r
         return false;
     }
 
-    rawOut.reserve((packedLen / 8) * 7 + (packedLen % 8 > 0 ? (packedLen % 8) - 1 : 0));
+    const size_t expectedLen = (packedLen / 8) * 7 + (packedLen % 8 > 0 ? (packedLen % 8) - 1 : 0);
+    if (expectedLen > maxRawLen) {
+        return false;
+    }
 
     size_t pos = 0;
+    size_t dst = 0;
     while (pos < packedLen) {
         const uint8_t msb = packed[pos++];
         const size_t count = std::min<size_t>(7, packedLen - pos);
         for (size_t i = 0; i < count; ++i) {
             const uint8_t hi = static_cast<uint8_t>(((msb >> i) & 1u) << 7);
-            rawOut.push_back(static_cast<uint8_t>(packed[pos + i] | hi));
+            rawOut[dst++] = static_cast<uint8_t>(packed[pos + i] | hi);
         }
         pos += count;
     }
+    outLen = dst;
     return true;
 }
 
-bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProgram,
-                           bool *isEditBufferOut)
+bool unpack7Bit(const uint8_t *packed, size_t packedLen, std::vector<uint8_t> &rawOut)
+{
+    rawOut.clear();
+    if (!packed || packedLen == 0 || (packedLen % 8 == 1)) {
+        return false;
+    }
+
+    const size_t expectedLen = (packedLen / 8) * 7 + (packedLen % 8 > 0 ? (packedLen % 8) - 1 : 0);
+    rawOut.resize(expectedLen);
+    size_t actualLen = 0;
+    if (!unpack7BitNoAlloc(packed, packedLen, rawOut.data(), rawOut.size(), actualLen)) {
+        rawOut.clear();
+        return false;
+    }
+    rawOut.resize(actualLen);
+    return true;
+}
+
+bool parseSingleSyxMessageNoAlloc(const uint8_t *data, size_t len, Dm12Program &outProgram,
+                                  bool *isEditBufferOut) noexcept
 {
     if (!data || len < 10) {
         return false;
@@ -118,8 +143,6 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
     }
 
     const size_t payloadLen = len - headerLen - 1;
-    // v6: 278 packed bytes (spec) or 277 packed bytes (tight 242-byte packing)
-    // v7: 280 packed bytes (35 x 8 -> 245 raw bytes)
     const bool validV6 = (ver == SYX_PROTO_V6) &&
                          (payloadLen == SYX_V6_PACKED_BYTES || payloadLen == 277);
     const bool validV7 = (ver == SYX_PROTO_V7) && (payloadLen == SYX_V7_PACKED_BYTES);
@@ -127,11 +150,12 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
         return false;
     }
 
-    std::vector<uint8_t> unpacked;
-    if (!unpack7Bit(data + headerLen, payloadLen, unpacked)) {
+    std::array<uint8_t, V7_UNPACKED_SIZE> unpacked{};
+    size_t unpackedLen = 0;
+    if (!unpack7BitNoAlloc(data + headerLen, payloadLen, unpacked.data(), unpacked.size(), unpackedLen)) {
         return false;
     }
-    if (unpacked.size() < static_cast<size_t>(RAW_PROGRAM_SIZE)) {
+    if (unpackedLen < static_cast<size_t>(RAW_PROGRAM_SIZE)) {
         return false;
     }
 
@@ -140,7 +164,7 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
     p.v7Tail = {0, 0, 0};
     for (size_t i = 0; i < 3; ++i) {
         const size_t idx = static_cast<size_t>(RAW_PROGRAM_SIZE) + i;
-        if (idx < unpacked.size()) {
+        if (idx < unpackedLen) {
             p.v7Tail[i] = unpacked[idx];
         }
     }
@@ -154,6 +178,12 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
         *isEditBufferOut = isEditBuf;
     }
     return true;
+}
+
+bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProgram,
+                           bool *isEditBufferOut)
+{
+    return parseSingleSyxMessageNoAlloc(data, len, outProgram, isEditBufferOut);
 }
 
 std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len)
@@ -175,13 +205,12 @@ std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len)
         }
         if (end < len && data[end] == SYX_END) {
             Dm12Program prog;
-            if (parseSingleSyxMessage(data + i, end - i + 1, prog)) {
+            if (parseSingleSyxMessageNoAlloc(data + i, end - i + 1, prog)) {
                 programs.push_back(prog);
             }
             i = end + 1;
             continue;
         }
-        // Unterminated F0 or nested F0: restart from nested F0 or finish
         i = end;
     }
     return programs;
@@ -192,14 +221,12 @@ namespace {
 std::vector<uint8_t> encodePayload(const Dm12Program &prog)
 {
     if (prog.protocolVersion == SYX_PROTO_V6) {
-        // v6 packs 243 bytes -> 34*8 + 6 = 278 packed bytes (spec: 289 total for cmd=0x02)
         std::array<uint8_t, RAW_PROGRAM_SIZE + 1> buf{};
         std::memcpy(buf.data(), prog.raw.data(), RAW_PROGRAM_SIZE);
         buf[RAW_PROGRAM_SIZE] = prog.v7Tail[0];
         return pack7Bit(buf.data(), buf.size());
     }
 
-    // v7 packs 245 bytes -> 35*8 = 280 packed bytes (spec: 291 total for cmd=0x02)
     std::array<uint8_t, V7_UNPACKED_SIZE> buf{};
     std::memcpy(buf.data(), prog.raw.data(), RAW_PROGRAM_SIZE);
     buf[RAW_PROGRAM_SIZE] = prog.v7Tail[0];

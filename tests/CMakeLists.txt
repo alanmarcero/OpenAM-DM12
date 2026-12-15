@@ -3,6 +3,8 @@ project(OpenAMDM12Tests LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CTest)
+
 add_library(dm12_dsp STATIC
     ../dsp/Dm12Program.cpp
     ../dsp/Dm12Syx.cpp
@@ -30,3 +32,8 @@ if(NOT MSVC)
         target_compile_options(${t} PRIVATE -O2 -Wall -Wextra -Wshadow)
     endforeach()
 endif()
+
+add_test(NAME dm12_sysex_tests
+         COMMAND dm12_sysex_tests "${CMAKE_CURRENT_SOURCE_DIR}/../presets/OpenAM_DM12_Factory.syx")
+add_test(NAME dm12_engine_tests
+         COMMAND dm12_engine_tests "${CMAKE_CURRENT_SOURCE_DIR}/../presets/OpenAM_DM12_Factory.syx")

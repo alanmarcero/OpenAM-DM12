@@ -399,6 +399,245 @@ void testModMatrixMetaModSeqAndArp()
     check(eng.getParam(P_VCF_FREQ) == 211, "14-bit NRPN decode must set VCF Freq to 211");
 }
 
+void testPhase1BugFixesAndPhase2Features()
+{
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+
+    // 1. Phase-Spread LFO with Delay/Fade + Slew + S&H must modulate cleanly (was stuck with dt=0!)
+    {
+        auto p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_VCF_FREQ, 96);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VCF_LFO_DEPTH, 220);
+        p.set(P_LFO1_SHAPE, LFO_SH);
+        p.set(P_LFO1_RATE, 200);
+        p.set(P_LFO1_DELAY, 30);
+        p.set(P_LFO1_SLEW, 40);
+        p.set(P_LFO1_MONO_MODE, 64); // Phase Spread!
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        std::vector<float> earlyBuf, lateBuf;
+        (void)renderSamples(eng, 4000, &earlyBuf);
+        const auto stLate = renderSamples(eng, 24000, &lateBuf);
+        check(stLate.allFinite && stLate.rmsL > 0.02, "Phase-Spread LFO with Delay/Slew/S&H must stay finite and audible");
+        // Verify fade-in actually changed the spectral energy over time
+        check(std::abs(highFreqEnergy(lateBuf) - highFreqEnergy(earlyBuf)) > 1e-4,
+              "Phase-Spread LFO fade/S&H must advance with real dt");
+    }
+
+    // 2. Exclusive RPN vs NRPN & CC 38 safety for maxVal <= 127 and signed int8 params
+    {
+        eng.reset();
+        auto p = Dm12Program::initProgram();
+        p.set(P_VCF_FREQ, 100);
+        p.set(P_PBEND_UP, 2);
+        eng.loadProgram(p);
+        // Select NRPN 39 (VCF Freq), then select RPN 0,0 (PB Sens) -> CC 6 must NOT touch VCF Freq!
+        eng.handleMidiCc(99, 0);
+        eng.handleMidiCc(98, 39);
+        eng.handleMidiCc(101, 0);
+        eng.handleMidiCc(100, 0);
+        eng.handleMidiCc(6, 12);
+        check(eng.getParam(P_VCF_FREQ) == 100, "RPN Data Entry must not corrupt previously selected NRPN parameter");
+        check(eng.getParam(P_PBEND_UP) == 12, "RPN 0,0 Data Entry must update Pitch Bend Sensitivity");
+
+        // NRPN for signed int8 P_PBEND_UP (36): offset-24 encoding (24 + 7 = 31 -> +7 st); CC 38=0 must NOT overwrite it!
+        eng.handleMidiCc(99, 0);
+        eng.handleMidiCc(98, P_PBEND_UP);
+        eng.handleMidiCc(6, 31);
+        eng.handleMidiCc(38, 0);
+        check(static_cast<int8_t>(eng.getParam(P_PBEND_UP)) == 7,
+              "CC 38 LSB must not overwrite signed int8 NRPN parameter");
+
+        // RPN 0,6 MPE MCM sets MPE member channels automatically (0-based MIDI channel 0 = ch 1 Lower Zone master)
+        eng.handleMidiCc(101, 0, 0);
+        eng.handleMidiCc(100, 6, 0);
+        eng.handleMidiCc(6, 7, 0); // Lower zone 7 member channels
+        check(eng.isMpeEnabled(), "RPN 0,6 with channels > 0 on ch 1 must enable MPE");
+        eng.handleMidiCc(6, 0, 0); // Disable MPE
+        check(!eng.isMpeEnabled(), "RPN 0,6 with 0 channels must disable MPE");
+    }
+
+    // 3. Octave shift note-off safety (zero stuck notes!)
+    {
+        eng.reset();
+        auto p = Dm12Program::initProgram();
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_R, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.setOctaveShift(0);
+        eng.noteOn(60, 0.9f);
+        (void)renderSamples(eng, 1024);
+        check(eng.activeVoiceCount() == 1, "NoteOn should activate 1 voice");
+        eng.setOctaveShift(+2);
+        eng.noteOff(60);
+        (void)renderSamples(eng, 8192);
+        check(eng.activeVoiceCount() == 0, "Octave shift while key held must NOT leave stuck voice on NoteOff");
+        eng.setOctaveShift(0);
+    }
+
+    // 4. Shared-tone Chord Memory release safety
+    {
+        eng.reset();
+        auto p = Dm12Program::initProgram();
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_R, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        ChordMemory cm;
+        cm.chordEnabled = true;
+        cm.polyChordEnabled = false;
+        cm.chordCount = 3;
+        cm.chordIntervals = {0, 4, 7}; // Major triad (C+E+G, E+G#+B share E!)
+        eng.chordMemory() = cm;
+        eng.noteOn(60, 0.9f); // 60, 64, 67
+        eng.noteOn(64, 0.9f); // 64 (shared!), 68, 71
+        (void)renderSamples(eng, 1024);
+        eng.noteOff(60);      // Must release 60's triad WITHOUT killing 64's triad!
+        (void)renderSamples(eng, 4096);
+        check(eng.activeVoiceCount() == 3, "Shared-tone chord release must keep other held chord's 3 voices sounding");
+        eng.noteOff(64);
+        (void)renderSamples(eng, 4096);
+        check(eng.activeVoiceCount() == 0, "Releasing second chord must release remaining voices cleanly");
+        eng.chordMemory().chordEnabled = false;
+    }
+
+    // 5. One-Shot sustain release safety
+    {
+        eng.reset();
+        auto p = Dm12Program::initProgram();
+        p.set(P_ENV_TRIG_MODE, 3); // One-Shot
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_D, 160);
+        p.set(P_ENV1_S, 200);
+        p.set(P_ENV1_R, 10);
+        eng.loadProgram(p);
+        eng.setSustainPedal(true);
+        eng.noteOn(60, 0.9f);
+        eng.noteOff(60);
+        (void)renderSamples(eng, 2048);
+        eng.setSustainPedal(false);
+        (void)renderSamples(eng, 1024);
+        check(eng.activeVoiceCount() == 1, "One-Shot mode must NOT cut voice on sustain pedal release");
+    }
+
+    // 6. Arp CHORD octaves & Hold-off pruning + MidiOutNoteCallback
+    {
+        eng.reset();
+        int midiNoteOnCount = 0;
+        eng.setMidiOutCallback([](void *ctx, const MidiOutNoteEvent &ev) noexcept {
+            if (ev.isNoteOn) {
+                ++(*static_cast<int *>(ctx));
+            }
+        }, &midiNoteOnCount);
+
+        auto p = Dm12Program::initProgram();
+        p.set(P_ARP_ON, 1);
+        p.set(P_ARP_MODE, 10); // CHORD
+        p.set(P_ARP_OCTAVES, 1); // 2 octaves -> 6 notes per chord step for a triad!
+        p.set(P_ARP_RATE, 200);
+        p.set(P_ARP_CLOCK, 9);
+        p.set(P_ARP_HOLD, 1);
+        p.set(P_ENV1_R, 0);
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        eng.noteOn(64, 0.8f);
+        eng.noteOn(67, 0.7f);
+        eng.noteOff(60);
+        eng.noteOff(64);
+        eng.noteOff(67);
+        (void)renderSamples(eng, 12000);
+        check(midiNoteOnCount >= 6, "Arp CHORD with 2 octaves must expand chord across octaves and emit MIDI Out");
+
+        // Turn off HOLD -> latched notes must be pruned immediately
+        eng.setParam(P_ARP_HOLD, 0);
+        (void)renderSamples(eng, 12000);
+        check(!eng.telemetry().arpRunning, "Turning ARP HOLD off with no held keys must stop arp immediately");
+        eng.setMidiOutCallback(nullptr, nullptr);
+    }
+
+    // 7. Re-Trig (envTrig == 1) hard-reset & wired MDST_VCA_ACTIVE / MDST_DRIFT_RATE / MDST_ARP_GATE / MDST_SEQ_SLEW
+    {
+        eng.reset();
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_MONO);
+        p.set(P_ENV_TRIG_MODE, 1); // Re-Trig
+        p.set(P_ENV1_A, 180);      // Long attack so reset to 0 is unmistakable
+        p.set(P_ENV1_S, 255);
+        p.set(P_VCF_FREQ, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        (void)renderSamples(eng, 48000); // Reach full sustain
+        const float levelBeforeRetrig = eng.telemetry().env1Level;
+        eng.noteOn(64, 1.0f); // Retrigger in Mono Re-Trig mode!
+        (void)renderSamples(eng, 64);
+        const float levelRightAfterRetrig = eng.telemetry().env1Level;
+        check(levelBeforeRetrig > 0.7f && levelRightAfterRetrig < 0.2f,
+              "Re-Trig mode must hard-reset envelope to 0 on retrigger");
+    }
+
+    // 8. 1x / 2x / 4x Oversampling & latency + MPE + Microtuning + Dispersion + Poly Cap + Multi-Out
+    {
+        eng.reset();
+        auto p = Dm12Program::initProgram();
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+
+        eng.setOversamplingFactor(1);
+        check(eng.oversamplerLatencySamples() == 0, "1x OS latency must be 0");
+        eng.setOversamplingFactor(2);
+        check(eng.oversamplerLatencySamples() == 4, "2x OS latency must be 4");
+        eng.noteOn(60, 0.85f);
+        const auto st2x = renderSamples(eng, 4096);
+        check(st2x.allFinite && st2x.rmsL > 0.02, "2x oversampling must render finite audible audio");
+
+        eng.setOversamplingFactor(4);
+        check(eng.oversamplerLatencySamples() == 6, "4x OS latency must be 6");
+        const auto st4x = renderSamples(eng, 4096);
+        check(st4x.allFinite && st4x.rmsL > 0.02, "4x oversampling must render finite audible audio");
+        eng.setOversamplingFactor(1);
+
+        // MPE per-channel pitch bend
+        eng.reset();
+        eng.setMpeConfig(true, true, 7, 48);
+        eng.noteOn(60, 0.9f, 2);
+        eng.noteOn(64, 0.9f, 3);
+        eng.setPitchWheel(1.0f, 2);
+        eng.handleMidiCc(74, 115, 2);
+        eng.setAftertouch(0.8f, 2);
+        eng.setPolyAftertouch(64, 0.7f);
+        const auto stMpe = renderSamples(eng, 2048);
+        check(stMpe.allFinite && eng.activeVoiceCount() == 2, "MPE + Poly AT must render cleanly");
+        eng.setMpeConfig(false, true, 15, 48);
+
+        // Polyphony limit & voice stealing + vintage dispersion + microtuning + multi-out
+        eng.reset();
+        eng.setPolyphonyLimit(4);
+        eng.setVoiceStealPriority(1); // Quietest
+        eng.setVintageDrift(0.5f);
+        eng.setVoiceSpread(0.8f);
+        std::array<float, 128> customMidi{};
+        for (int m = 0; m < 128; ++m) customMidi[static_cast<size_t>(m)] = static_cast<float>(m) - 0.31766f;
+        eng.setTuningMidiTable(customMidi);
+        for (int n = 48; n < 56; ++n) eng.noteOn(n, 0.8f);
+        std::vector<float> ml(256), mr(256), a1l(256), a1r(256), a2l(256), a2r(256);
+        eng.renderMultiOut(ml.data(), mr.data(), a1l.data(), a1r.data(), a2l.data(), a2r.data(), 256);
+        check(eng.activeVoiceCount() <= 4, "Polyphony limit=4 must cap active voices at 4");
+        bool auxFinite = true;
+        for (size_t i = 0; i < 256; ++i) {
+            if (!std::isfinite(ml[i]) || !std::isfinite(a1l[i]) || !std::isfinite(a2l[i])) auxFinite = false;
+        }
+        check(auxFinite, "renderMultiOut must produce strictly finite samples across Main and Aux buses");
+    }
+}
+
 void testRenderRealSyxBank(const std::string &path)
 {
     std::ifstream ifs(path, std::ios::binary);
@@ -450,6 +689,7 @@ int main(int argc, char **argv)
     testFiltersSelfOscHpfAndBassBoost();
     testVariableCurveEnvelopesAndLfos();
     testModMatrixMetaModSeqAndArp();
+    testPhase1BugFixesAndPhase2Features();
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);

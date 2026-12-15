@@ -2,12 +2,14 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
 #pragma once
 
+#include "../suite/ExtendedSettings.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace dm12ui {
 
 constexpr int PANEL_W = 1600;
 constexpr int PANEL_H = 620;
+constexpr int PANEL_H_COMPACT = 336;
 
 enum class LedColor {
     Amber,
@@ -31,10 +33,19 @@ struct Fonts {
     juce::Font makeMono(float size) const;
 };
 
-// Cached procedural studio-lit hardware chassis background (1600x620)
-// Includes sculpted mahogany wood cheeks, brushed charcoal-black aluminum deck,
-// section headers, divider hairlines, silkscreen branding, and keybed framing.
-juce::Image buildChassisBackground();
+// Cached procedural studio-lit hardware chassis background (1600x620 full or 1600x336 compact)
+// Includes sculpted wood cheeks, brushed anodized deck, section headers, divider hairlines,
+// silkscreen branding, and either full keybed framing or compact rack performance strip.
+juce::Image buildChassisBackground(suite::UiTheme theme = suite::UiTheme::Original,
+                                   bool compactMode = false);
+
+// Small crisp MIDI CC badge (never used for Lock Param; Lock Param has no overlay badge)
+void drawCcBadge(juce::Graphics &g, juce::Rectangle<float> anchorTopRight, int ccNum);
+
+// Compact horizontal performance wheel bar used when keyboard is collapsed
+void drawCompactWheelBar(juce::Graphics &g, juce::Rectangle<float> bounds,
+                         float posMinus1To1, bool isPitchWheel, bool hovered,
+                         const juce::String &label);
 
 // Tactile hardware drawing primitives
 void drawHardwareFader(juce::Graphics &g, juce::Rectangle<float> trackArea,

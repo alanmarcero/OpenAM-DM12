@@ -3,6 +3,10 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "suite/ExtendedSettingsDialog.h"
+#include "suite/PatchBrowserComponent.h"
+#include "suite/SectionZoom.h"
+#include "suite/SuiteToolbar.h"
 #include "ui/Dm12Lcd.h"
 #include "ui/Dm12Look.h"
 
@@ -21,14 +25,6 @@ public:
     void paint(juce::Graphics &g) override;
     void resized() override;
 
-    void mouseMove(const juce::MouseEvent &e) override;
-    void mouseDown(const juce::MouseEvent &e) override;
-    void mouseDrag(const juce::MouseEvent &e) override;
-    void mouseUp(const juce::MouseEvent &e) override;
-    void mouseDoubleClick(const juce::MouseEvent &e) override;
-    void mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel) override;
-    void mouseExit(const juce::MouseEvent &e) override;
-
     bool keyPressed(const juce::KeyPress &key) override;
     bool keyStateChanged(bool isKeyDown) override;
     void focusLost(FocusChangeType cause) override;
@@ -41,16 +37,33 @@ public:
     // Deterministic API hooks for OpenAMDM12Shot & automated UI verification
     void setLcdPageForTesting(dm12ui::LcdPage page);
     void setPresetBrowserVisible(bool visible);
-    bool isPresetBrowserVisible() const noexcept { return browserVisible_; }
+    bool isPresetBrowserVisible() const noexcept;
+    void setSettingsDialogVisible(bool visible);
+    bool isSettingsDialogVisible() const noexcept;
+    void setKeyboardVisibleForTesting(bool visible);
+    bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
     void setEnvCurvesModeForTesting(bool curves);
     void setSyntheticTelemetryForTesting(const dm12::Telemetry &t);
+    void applyZoomScalePreset(float scale);
     bool verifyLayoutInvariants(juce::String &reportOut) const;
 
     static juce::Rectangle<float> lcdBezelLogicalRect() noexcept { return {730.0f, 64.0f, 160.0f, 128.0f}; }
     static juce::Rectangle<float> pitchWheelLogicalRect() noexcept { return {92.0f, 408.0f, 28.0f, 144.0f}; }
     static juce::Rectangle<float> modWheelLogicalRect() noexcept { return {156.0f, 408.0f, 28.0f, 144.0f}; }
 
+    // Compact Rack Mode performance strip logical coordinates (y = 288..326)
+    static juce::Point<float> compactVolCenter() noexcept { return {76.0f, 307.0f}; }
+    static juce::Point<float> compactPortaCenter() noexcept { return {154.0f, 307.0f}; }
+    static constexpr float kCompactKnobRadius = 12.0f;
+    static juce::Rectangle<float> compactOctDownRect() noexcept { return {204.0f, 298.0f, 38.0f, 18.0f}; }
+    static juce::Rectangle<float> compactOctUpRect() noexcept { return {248.0f, 298.0f, 38.0f, 18.0f}; }
+    static juce::Rectangle<float> compactPitchRect() noexcept { return {312.0f, 295.0f, 224.0f, 24.0f}; }
+    static juce::Rectangle<float> compactModRect() noexcept { return {560.0f, 295.0f, 224.0f, 24.0f}; }
+
 private:
+    class PanelCanvas;
+    class MacroStripComponent;
+
     struct FaderControl {
         int id = 0;
         juce::String label1;
@@ -92,30 +105,75 @@ private:
 
     void timerCallback() override;
     void buildControls();
-    juce::Point<float> toLogical(juce::Point<float> viewPos) const noexcept;
-    float currentScale() const noexcept;
+    void configureSectionZoom();
+    void applyUiSettings(const suite::ExtendedSettings &s, bool updateWindowSize);
+    void updateWindowGeometryForScale(float scale);
+    int topChromeHeight() const noexcept;
+    int bottomChromeHeight() const noexcept;
+    int activePanelLogicalHeight() const noexcept;
+    void releaseAllPerformanceInputs();
+    void endActiveDragGesture();
+
+    // PanelCanvas event handlers (coordinates already in logical 1600 x activePanelH space!)
+    void paintPanelCanvas(juce::Graphics &g);
+    void panelMouseMove(const juce::MouseEvent &e);
+    void panelMouseExit(const juce::MouseEvent &e);
+    void panelMouseDown(const juce::MouseEvent &e);
+    void panelMouseDrag(const juce::MouseEvent &e);
+    void panelMouseUp(const juce::MouseEvent &e);
+    void panelMouseDoubleClick(const juce::MouseEvent &e);
+    void panelMouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel);
 
     int resolveFaderParamOffset(const FaderControl &f) const noexcept;
+    int paramOffsetForButton(BtnAction action) const noexcept;
     float getFaderNormValue(const FaderControl &f) const noexcept;
-    void setFaderNormValue(const FaderControl &f, float norm01);
+    void setFaderNormValue(const FaderControl &f, float norm01, bool duringGesture);
     bool isButtonLit(const ButtonControl &b) const noexcept;
     void handleButtonClick(BtnAction action);
     void handleGlobalOrWriteAction(int actionId);
+    void showParamContextMenu(const juce::String &paramId, juce::Point<int> screenPos);
+    void showSectionContextMenu(int sectionIdx, juce::Point<int> screenPos);
+    void updateHoverInfoAt(juce::Point<float> p);
+    void syncToolbarState(const Dm12UiTelemetry &fullTelem);
 
     void drawControlLabelsAndWidgets(juce::Graphics &g, const dm12::Telemetry &telem);
     void drawVoiceAndOctaveLeds(juce::Graphics &g, const dm12::Telemetry &telem);
     void drawLfoWaveformMatrix(juce::Graphics &g);
-    void drawPresetBrowserOverlay(juce::Graphics &g);
-    bool handleBrowserMouseDown(juce::Point<float> pos);
-    bool handleBrowserWheel(float deltaY);
-    std::vector<int> filteredBrowserSlots() const;
+    void drawCompactPerformanceStrip(juce::Graphics &g, const dm12::Telemetry &telem);
 
+    void openPatchBrowserOverlay();
+    void openSettingsOverlay();
     void launchImportFileChooser();
-    void launchExportFileChooser(bool fullBank);
+    void launchExportFileChooser(bool fullBank, bool asZip = false);
 
     OpenAmDm12Processor &processor_;
     juce::Image chassisBg_;
     dm12ui::Dm12LcdState lcdState_;
+
+    // Docked studio chrome + zoomed panel viewport
+    std::unique_ptr<suite::SuiteToolbar> toolbar_;
+    std::unique_ptr<MacroStripComponent> macroStrip_;
+    juce::Component panelViewport_;
+    std::unique_ptr<PanelCanvas> panelCanvas_;
+    std::unique_ptr<szoom::Driver> sectionZoom_;
+    suite::HoverInfoBar hoverBar_;
+    std::unique_ptr<suite::PatchBrowserComponent> browserOverlay_;
+    std::unique_ptr<suite::ExtendedSettingsDialog> settingsOverlay_;
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
+    juce::ComponentBoundsConstrainer constrainer_;
+
+    // UI Preferences synced from ExtendedSettings
+    suite::UiTheme uiTheme_ = suite::UiTheme::Original;
+    bool keyboardVisible_ = true;
+    bool macroStripVisible_ = false;
+    bool hoverBarVisible_ = true;
+    bool qwertyCaptureEnabled_ = false;
+    bool scrollWheelEnabled_ = true;
+    bool tooltipsEnabled_ = true;
+    bool ccBadgesEnabled_ = false;
+    bool reducedMotion_ = false;
+    float uiScale_ = 0.85f;
+    bool inLayoutUpdate_ = false;
 
     std::vector<FaderControl> faders_;
     std::vector<ButtonControl> buttons_;
@@ -141,19 +199,30 @@ private:
     int activeMouseKeyMidi_ = -1;
     juce::Point<float> dragStartLogical_{};
     float dragStartVal_ = 0.0f;
+    bool dragLastShiftDown_ = false;
     float uiPitchWheelPos_ = 0.0f;
     float uiModWheelPos_ = 0.0f;
     bool fileDragHover_ = false;
 
-    // QWERTY computer keyboard tracking
-    std::array<bool, 128> qwertyNotesDown_{};
+    // TAP/HOLD press tracking (short click = Tap Tempo; long-press >= 450ms / Shift / Right-click = Hold)
+    double tapHoldDownTimeMs_ = 0.0;
+    bool tapHoldLongPressFired_ = false;
 
-    // Preset & .syx Bank Browser overlay state
-    bool browserVisible_ = false;
-    int browserBankIdx_ = 0;
-    int browserCategoryFilter_ = -1; // -1 = ALL
-    int browserScrollRow_ = 0;
-    juce::String browserSearch_;
+    // Physical-key QWERTY tracking + per-MIDI-note refcount (eliminates ','/'q' MIDI-60 collision!)
+    static constexpr size_t kNumQwertyKeys = 27;
+    std::array<bool, kNumQwertyKeys> qwertyPhysDown_{};
+    std::array<uint8_t, 128> qwertyMidiRefCount_{};
+
+    // Idle repaint gating fingerprint
+    uint32_t lastUiChangeCounter_ = 0;
+    uint32_t lastMidiCcRevision_ = 0;
+    int lastActiveVoices_ = -1;
+    int lastSeqStep_ = -1;
+    float lastLfo1Phase_ = -1.0f;
+    float lastTelemModWheel_ = -1.0f;
+    float lastTelemPitchWheel_ = -2.0f;
+    bool lastBannerVisible_ = false;
+
     std::unique_ptr<juce::FileChooser> activeChooser_;
 
     // Optional deterministic telemetry override for snapshots

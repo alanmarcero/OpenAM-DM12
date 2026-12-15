@@ -1,6 +1,6 @@
-# OpenAM-DM12: Clean-room 36-voice DeepMind 12-inspired VST3 / AU / LV2 / Standalone Synthesizer (JUCE 8)
+# OpenAM-DM12: Clean-room 36-voice DeepMind 12-inspired VST3 / AU / LV2 / CLAP / Standalone Synthesizer (JUCE 8)
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENAMDM12_JUCE_DIR=/path/to/JUCE
-#   cmake --build build --config Release -j 4
+#   cmake --build build --config Release
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
@@ -19,6 +19,8 @@ string(STRIP "${PLUGIN_VERSION}" PLUGIN_VERSION)
 project(OpenAMDM12 VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(CTest)
 
 # Pure C++17 DSP + SysEx core (zero JUCE dependency)
 add_library(dm12_core STATIC
@@ -44,10 +46,27 @@ if(OPENAMDM12_BUILD_TESTS)
         target_compile_options(dm12_sysex_tests PRIVATE -O2 -Wall -Wextra -Wshadow)
         target_compile_options(dm12_engine_tests PRIVATE -O2 -Wall -Wextra -Wshadow)
     endif()
+    add_test(NAME dm12_sysex_tests
+             COMMAND dm12_sysex_tests "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx")
+    add_test(NAME dm12_engine_tests
+             COMMAND dm12_engine_tests "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx")
 endif()
 
-option(OPENAMDM12_BUILD_PLUGIN "Build JUCE 8 VST3 / AU / LV2 / Standalone plugin" ON)
+option(OPENAMDM12_BUILD_PLUGIN "Build JUCE 8 VST3 / AU / LV2 / CLAP / Standalone plugin" ON)
 if(OPENAMDM12_BUILD_PLUGIN)
+    option(OPENAMDM12_BUILD_CLAP "Build CLAP plugin format via clap-juce-extensions" ON)
+    set(OPENAMDM12_CLAP_DIR "" CACHE PATH "Path to local clap-juce-extensions checkout (empty: FetchContent)")
+    set(OPENAMDM12_ASIO_SDK_DIR "" CACHE PATH "Optional Steinberg ASIO SDK root directory (Windows)")
+
+    set(OPENAM_BUILD_CLAP "${OPENAMDM12_BUILD_CLAP}" CACHE BOOL "" FORCE)
+    if(OPENAMDM12_CLAP_DIR)
+        set(OPENAM_CLAP_DIR "${OPENAMDM12_CLAP_DIR}" CACHE PATH "" FORCE)
+    endif()
+    if(OPENAMDM12_ASIO_SDK_DIR)
+        set(OPENAM_ASIO_SDK_DIR "${OPENAMDM12_ASIO_SDK_DIR}" CACHE PATH "" FORCE)
+    endif()
+    include(cmake/OpenAMSuite.cmake)
+
     set(OPENAMDM12_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: FetchContent from GitHub)")
     if(OPENAMDM12_JUCE_DIR)
         add_subdirectory(${OPENAMDM12_JUCE_DIR} juce)
@@ -77,7 +96,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
         FORMATS ${OPENAMDM12_FORMATS}
         IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
-        NEEDS_MIDI_OUTPUT FALSE
+        NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
         EDITOR_WANTS_KEYBOARD_FOCUS TRUE
         COPY_PLUGIN_AFTER_BUILD FALSE
@@ -110,6 +129,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
 
     if(NOT MSVC)
         set_source_files_properties(${OPENAMDM12_PLUGIN_SOURCES}
+            src/suite/LowLatencyStandaloneApp.cpp
             PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wshadow")
     endif()
 
@@ -128,14 +148,33 @@ if(OPENAMDM12_BUILD_PLUGIN)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags)
 
-    if(APPLE)
-        foreach(_dm12_bundle_target OpenAMDM12_VST3 OpenAMDM12_AU OpenAMDM12_Standalone)
-            if(TARGET ${_dm12_bundle_target})
-                add_custom_command(TARGET ${_dm12_bundle_target} POST_BUILD
-                    COMMAND codesign --force --deep --sign - $<TARGET_BUNDLE_DIR:${_dm12_bundle_target}>
-                    COMMENT "Ad-hoc signing ${_dm12_bundle_target} bundle")
-            endif()
-        endforeach()
+    openam_configure_audio_drivers(OpenAMDM12)
+    openam_attach_low_latency_standalone(OpenAMDM12 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenAMDM12 "com.alanmarcero.openamdm12" instrument synthesizer stereo)
+    openam_sign_macos_bundles(OpenAMDM12)
+
+    if(OPENAMDM12_BUILD_TESTS)
+        juce_add_console_app(dm12_processor_tests PRODUCT_NAME "dm12_processor_tests")
+        target_sources(dm12_processor_tests PRIVATE tests/dm12_processor_tests.cpp ${OPENAMDM12_PLUGIN_SOURCES})
+        target_include_directories(dm12_processor_tests PRIVATE dsp src)
+        if(NOT MSVC)
+            set_source_files_properties(tests/dm12_processor_tests.cpp
+                PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wshadow")
+        endif()
+        target_compile_definitions(dm12_processor_tests PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_REPORT_APP_USAGE=0
+            JUCE_STANDALONE_APPLICATION=1
+            JucePlugin_Build_Standalone=0
+            JUCE_MODAL_LOOPS_PERMITTED=1)
+        target_link_libraries(dm12_processor_tests PRIVATE
+            dm12_core
+            OpenAMDM12Data
+            juce::juce_audio_utils
+            juce::juce_recommended_config_flags)
+        add_test(NAME dm12_processor_tests
+                 COMMAND dm12_processor_tests "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx")
     endif()
 
     option(OPENAMDM12_SNAPSHOT "Build OpenAMDM12Shot deterministic snapshot & UI verification tool" OFF)

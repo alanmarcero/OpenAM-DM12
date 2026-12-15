@@ -46,6 +46,18 @@ struct ChordMemory {
     ChordMemory();
 };
 
+struct MidiOutNoteEvent {
+    int sampleOffset = 0;
+    int midiNote = 60;
+    float velocity = 0.8f;
+    bool isNoteOn = true;
+    int channel = 0;
+};
+
+using MidiOutNoteCallback = void (*)(void *ctx, const MidiOutNoteEvent &ev) noexcept;
+using MidiParamCallback = void (*)(void *ctx, int offset, uint8_t value,
+                                   bool isMasterVol, float masterVolNorm) noexcept;
+
 class Dm12Engine {
 public:
     Dm12Engine();
@@ -70,28 +82,65 @@ public:
 
     void setPitchBendHeldOnly(bool heldOnly) noexcept { pitchBendHeldOnly_ = heldOnly; }
     bool pitchBendHeldOnly() const noexcept { return pitchBendHeldOnly_; }
+    void setPitchBendRangeOverride(int semitones) noexcept;
+    void setNrpnEnabled(bool enabled) noexcept { nrpnEnabled_ = enabled; }
+    void setBuiltInSoftClip(bool enabled) noexcept { builtInSoftClip_ = enabled; }
+
+    // Oversampling (1x / 2x / 4x half-band FIR decimator, zero heap allocation)
+    void setOversamplingFactor(int factor) noexcept;
+    int oversamplingFactor() const noexcept { return oversampleFactor_; }
+    int oversamplerLatencySamples() const noexcept;
+
+    // MPE (Lower / Upper Zone, per-channel bend / CC74 slide / pressure)
+    void setMpeConfig(bool enabled, bool lowerZone, int memberChannels, int pitchBendRange) noexcept;
+    bool isMpeEnabled() const noexcept { return mpeEnabled_; }
+    bool isMpeLowerZone() const noexcept { return mpeLowerZone_; }
+    int mpeMemberChannels() const noexcept { return mpeMemberChannels_; }
+    int mpePitchBendRange() const noexcept { return mpePitchBendRange_; }
+
+    // Microtuning (128-entry fractional MIDI note table) & Scale Lock
+    void setTuningMidiTable(const std::array<float, 128> &midiFloatTable) noexcept;
+    void resetTuningTo12Tet(double a4Hz = 440.0, double fineCents = 0.0) noexcept;
+    void setScaleLock(int rootPc, int scaleType) noexcept;
+
+    // Analog dispersion & voice allocation policy
+    void setVintageDrift(float norm01) noexcept;
+    void setVoiceSpread(float norm01) noexcept;
+    void setPolyphonyLimit(int limit) noexcept;
+    void setVoiceStealPriority(int mode) noexcept;   // 0=Oldest,1=Quietest,2=Lowest,3=Highest
+    void setNotePriorityOverride(int mode) noexcept; // -1=Follow Patch,0=Last,1=Low,2=High
+
+    // Zero-alloc callbacks for MIDI Out (Arp/Chord) and MIDI CC/NRPN -> UI sync
+    void setMidiOutCallback(MidiOutNoteCallback cb, void *ctx) noexcept;
+    void setMidiParamCallback(MidiParamCallback cb, void *ctx) noexcept;
+    void setCurrentBlockSampleOffset(int offset) noexcept { blockSampleOffset_ = offset; }
 
     ChordMemory &chordMemory() noexcept { return chordMem_; }
     const ChordMemory &chordMemory() const noexcept { return chordMem_; }
     void learnChordFromHeldNotes() noexcept;
 
     // MIDI & performance input (audio-thread safe, zero allocation)
-    void noteOn(int midiNote, float velocity01);
-    void noteOff(int midiNote, float releaseVel01 = 0.5f);
+    void noteOn(int midiNote, float velocity01, int midiChannel = 0);
+    void noteOff(int midiNote, float releaseVel01 = 0.5f, int midiChannel = 0);
     void allNotesOff();
     void panic();
 
-    void setPitchWheel(float bipolarMinus1To1) noexcept;
+    void setPitchWheel(float bipolarMinus1To1, int midiChannel = 0) noexcept;
     void setModWheel(float norm01) noexcept;
-    void setAftertouch(float norm01) noexcept;
+    void setAftertouch(float norm01, int midiChannel = 0) noexcept;
+    void setPolyAftertouch(int midiNote, float norm01, int midiChannel = 0) noexcept;
     void setSustainPedal(bool down);
-    void handleMidiCc(int cc, int value);
+    void handleMidiCc(int cc, int value, int midiChannel = 0);
 
     // Tap tempo support (call with elapsed seconds since previous tap)
     void tapTempo(double deltaSeconds) noexcept;
 
-    // Audio rendering (zero heap allocation, stereo L/R)
+    // Audio rendering (zero heap allocation, stereo L/R or optional multi-out Main + Aux1 + Aux2)
     void render(float *outL, float *outR, int numSamples);
+    void renderMultiOut(float *mainL, float *mainR,
+                        float *aux1L, float *aux1R,
+                        float *aux2L, float *aux2R,
+                        int numSamples);
 
     const Telemetry &telemetry() const noexcept { return telemetry_; }
     int activeVoiceCount() const noexcept { return telemetry_.activeVoiceCount; }
@@ -107,6 +156,14 @@ private:
         float prevOut = 0.0f;
         uint32_t rng = 0x12345678u;
         bool wrapped = false;
+        bool phaseInit = false;
+    };
+
+    struct LfoModCache {
+        float rate = 0.0f;
+        float delay = 0.0f;
+        float slew = 0.0f;
+        float shape = 0.0f;
     };
 
     struct EnvState {
@@ -126,19 +183,83 @@ private:
         void reset() noexcept { s1 = s2 = s3 = s4 = 0.0f; }
     };
 
+    struct HeldKey {
+        int rawNote = 60;
+        int shiftedNote = 60;
+        float velocity = 0.85f;
+        int midiChannel = 0;
+    };
+
+    struct MpeChannelState {
+        float pitchBend = 0.0f; // -1..+1
+        float slide = 0.5f;     // CC 74 (0..1, center 0.5)
+        float pressure = 0.0f;  // 0..1
+    };
+
+    // 15-tap linear-phase half-band FIR decimator (2:1 per stage, zero heap allocation).
+    struct HalfBandDecimator {
+        static constexpr int kBufSize = 32;
+        static constexpr int kBufMask = kBufSize - 1;
+        std::array<float, kBufSize> hist{};
+        int pos = 0;
+
+        void reset() noexcept
+        {
+            hist.fill(0.0f);
+            pos = 0;
+        }
+
+        float decimate2(float x0, float x1) noexcept
+        {
+            pos = (pos + 1) & kBufMask;
+            hist[static_cast<size_t>(pos)] = x0;
+            pos = (pos + 1) & kBufMask;
+            hist[static_cast<size_t>(pos)] = x1;
+
+            auto at = [&](int delay) noexcept -> float {
+                return hist[static_cast<size_t>((pos - delay) & kBufMask)];
+            };
+
+            // Symmetric 15-tap half-band FIR (center delay = 7, DC = 1.0, Nyquist = 0.0)
+            constexpr float h1 = 0.304547f;
+            constexpr float h3 = -0.071396f;
+            constexpr float h5 = 0.019418f;
+            constexpr float h7 = -0.002568f;
+            return 0.5f * at(7)
+                 + h1 * (at(6) + at(8))
+                 + h3 * (at(4) + at(10))
+                 + h5 * (at(2) + at(12))
+                 + h7 * (at(0) + at(14));
+        }
+    };
+
+    struct StereoDecimator {
+        HalfBandDecimator stg1L, stg1R; // 4x -> 2x (or 2x -> 1x)
+        HalfBandDecimator stg2L, stg2R; // 2x -> 1x (for 4x)
+        void reset() noexcept
+        {
+            stg1L.reset();
+            stg1R.reset();
+            stg2L.reset();
+            stg2R.reset();
+        }
+    };
+
     struct Voice {
         bool active = false;
         bool gate = false;
         bool sustained = false;
         bool arpOwned = false;
         int midiNote = 60;
-        int sourceKey = 60;
+        int sourceKey = 60;   // raw incoming MIDI note (pre-octave shift)
+        int midiChannel = 0;  // 0..15 for MPE / poly aftertouch
         int unisonIndex = 0;
         int unisonCount = 1;
         uint64_t age = 0;
 
         float velocity = 1.0f;
         float releaseVel = 0.5f;
+        float polyPressure = 0.0f;
 
         float osc1Phase = 0.0f;
         float osc2Phase = 0.0f;
@@ -153,11 +274,29 @@ private:
         float driftPhase2 = 0.0f;
         uint32_t rng = 0xA5A55A5Au;
 
+        // Deterministic static analog component dispersion per voice
+        float dispOsc1St = 0.0f;
+        float dispOsc2St = 0.0f;
+        float dispVcfOct = 0.0f;
+        float dispVcfRes = 0.0f;
+        float dispEnvScale = 0.0f;
+        float dispVcaGain = 1.0f;
+
         float stealFade = 1.0f;
         float lastLevel = 0.0f;
 
+        // Per-sample linear smoothing state across control chunks
+        bool smoothInit = false;
+        bool lastVcf2Pole = false;
+        float lastVcfG = 0.1f;
+        float lastVcfSmallG = 0.1f;
+        float lastGainL = 0.0f;
+        float lastGainR = 0.0f;
+
         LfoState lfo1;
         LfoState lfo2;
+        LfoModCache lastLfo1Mod;
+        LfoModCache lastLfo2Mod;
         EnvState env1; // VCA
         EnvState env2; // VCF
         EnvState env3; // MOD
@@ -181,28 +320,39 @@ private:
         float arpGate = 0.0f, seqSlew = 0.0f;
     };
 
+    enum class ParamAddrMode : uint8_t { None = 0, Nrpn, Rpn };
+
     // Internal note triggering (post chord / arp)
-    void triggerNoteDirect(int midiNote, float velocity01, int sourceKey, bool arpOwned);
-    void releaseNoteDirect(int midiNote, float releaseVel01, bool arpOwned);
+    void triggerNoteDirect(int midiNote, float velocity01, int sourceKey, bool arpOwned, int midiChannel);
+    void releaseNoteDirect(int midiNote, float releaseVel01, bool arpOwned, int sourceKey = -1, int midiChannel = -1);
 
     int maxVoiceLimitForMode() const noexcept;
     int unisonCountForMode() const noexcept;
     bool isMonoMode() const noexcept;
     int allocateVoiceSlot(int maxVoices);
 
+    bool isMpeMemberChannel(int ch) const noexcept;
+    int mpeMasterChannel() const noexcept { return mpeLowerZone_ ? 0 : 15; }
+    float tunedMidiNote(float continuousMidi) const noexcept;
+    int applyScaleLockIfEnabled(int midiNote) const noexcept;
+
     void triggerEnvelope(EnvState &env, bool hardReset) noexcept;
     float advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt,
-                          const ModAccum &mod, float paramDrift) noexcept;
+                          const ModAccum &mod, float paramDrift, float dispEnvScale) noexcept;
     float advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
-                     float delayMod, float slewMod, float shapeMod) noexcept;
+                     float delayMod, float slewMod, float shapeMod,
+                     bool lockPhase = false, float lockedPhase = 0.0f) noexcept;
     void evaluateModMatrix(const Voice &v, float lfo1Val, float lfo2Val,
                            ModAccum &out) const noexcept;
     float readModSource(const Voice &v, int src, float lfo1Val, float lfo2Val) const noexcept;
 
     void advanceControlSequencer(float dt);
-    void advanceArpeggiator(float dt);
+    void advanceArpeggiator(float dt, int sampleOffsetInBlock);
+    void rebuildArpHeldFromPhysicalKeys();
     void rebuildArpSequence();
-    void stopArpActiveNotes();
+    void stopArpActiveNotes(int sampleOffsetInBlock);
+    void emitMidiOut(int sampleOffset, int note, float vel, bool isOn, int ch) noexcept;
+    void notifyMidiParam(int offset, uint8_t val, bool isMasterVol = false, float masterVolNorm = 0.0f) noexcept;
 
     float nextNoiseSample() noexcept;
     static float polyBlep(float t, float dt) noexcept;
@@ -211,14 +361,17 @@ private:
     Dm12Program program_;
     double sampleRate_ = 48000.0;
     float invSampleRate_ = 1.0f / 48000.0f;
+    float dcCoeff_ = 0.999345f;
+    int oversampleFactor_ = 1; // 1, 2, or 4
+    bool builtInSoftClip_ = true;
 
+    std::array<StereoDecimator, 3> busDecimators_{}; // 0=Main, 1=Aux1, 2=Aux2
     std::array<Voice, MAX_VOICES> voices_{};
     uint64_t voiceAgeCounter_ = 1;
     int lastTriggeredNote_ = 60;
 
-    // Physical keyboard held note stack (for mono priority + legato + chord learning)
-    std::array<int, 32> heldKeys_{};
-    std::array<float, 32> heldKeyVels_{};
+    // Physical keyboard held note stack keyed by raw incoming MIDI note
+    std::array<HeldKey, 32> heldKeys_{};
     int heldKeyCount_ = 0;
 
     // Performance controllers
@@ -239,15 +392,41 @@ private:
     float ccZ_ = 0.0f;
     bool sustainDown_ = false;
     bool pitchBendHeldOnly_ = false;
+    int pitchBendRangeOverride_ = 0;
+    bool nrpnEnabled_ = true;
 
-    // NRPN decoder state
+    // MPE state
+    bool mpeEnabled_ = false;
+    bool mpeLowerZone_ = true;
+    int mpeMemberChannels_ = 15;
+    int mpePitchBendRange_ = 48;
+    std::array<MpeChannelState, 16> mpeChannels_{};
+
+    // Microtuning & Scale Lock
+    std::array<float, 128> tuningMidiTable_{};
+    int scaleLockRoot_ = 0;
+    int scaleLockType_ = 0;
+
+    // Dispersion & voice policy
+    float vintageDrift_ = 0.0f;
+    float voiceSpread_ = 0.0f;
+    int polyphonyLimit_ = 0;
+    int voiceStealPriority_ = 0;
+    int notePriorityOverride_ = -1;
+
+    // Exclusive RPN / NRPN decoder state
+    ParamAddrMode paramAddrMode_ = ParamAddrMode::None;
     int nrpnMsb_ = -1;
     int nrpnLsb_ = -1;
     int nrpnDataMsb_ = 0;
+    int rpnMsb_ = -1;
+    int rpnLsb_ = -1;
 
-    // Global LFOs (for Mono mode & LCD preview)
+    // Global LFOs (for Mono mode, Phase Spread master clock & LCD preview)
     LfoState globalLfo1_;
     LfoState globalLfo2_;
+    LfoModCache lastGlobalLfo1Mod_;
+    LfoModCache lastGlobalLfo2Mod_;
 
     // Global host tempo & clock
     double hostBpm_ = 120.0;
@@ -266,12 +445,14 @@ private:
     std::array<float, 32> arpHeldVels_{};
     int arpHeldCount_ = 0;
     std::array<int, 128> arpSeqNotes_{};
+    std::array<float, 128> arpSeqVels_{};
     int arpSeqCount_ = 0;
     int arpSeqPos_ = 0;
+    int arpChordOctPos_ = 0;
     int arpPatternPos_ = 0;
     double arpStepTimer_ = 0.0;
     double arpGateTimer_ = 0.0;
-    std::array<int, 16> arpPlayingNotes_{};
+    std::array<int, 36> arpPlayingNotes_{};
     int arpPlayingCount_ = 0;
     uint32_t arpRng_ = 0x5EED1234u;
 
@@ -292,8 +473,17 @@ private:
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;
     float dcInR_ = 0.0f, dcOutR_ = 0.0f;
 
-    // Global mod smoothers (for HPF / global targets)
+    // Global mod smoothers (for HPF / Arp Gate / Seq Slew)
     float globalHpfMod_ = 0.0f;
+    float globalArpGateMod_ = 0.0f;
+    float globalSeqSlewMod_ = 0.0f;
+
+    // Callbacks
+    MidiOutNoteCallback midiOutCb_ = nullptr;
+    void *midiOutCtx_ = nullptr;
+    MidiParamCallback midiParamCb_ = nullptr;
+    void *midiParamCtx_ = nullptr;
+    int blockSampleOffset_ = 0;
 
     Telemetry telemetry_{};
 };
