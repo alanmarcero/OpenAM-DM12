@@ -1,0 +1,464 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
+#include "Dm12Engine.h"
+#include "Dm12Program.h"
+#include "Dm12Syx.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace dm12;
+
+namespace {
+
+int gFailures = 0;
+
+void check(bool cond, const std::string &msg)
+{
+    if (!cond) {
+        std::cerr << "FAIL: " << msg << "\n";
+        ++gFailures;
+    }
+}
+
+struct RenderStats {
+    float peak = 0.0f;
+    double rmsL = 0.0;
+    double rmsR = 0.0;
+    double diffRms = 0.0;
+    bool allFinite = true;
+};
+
+RenderStats renderSamples(Dm12Engine &eng, int totalSamples, std::vector<float> *captureL = nullptr)
+{
+    constexpr int kBlock = 128;
+    std::vector<float> l(kBlock), r(kBlock);
+    if (captureL) {
+        captureL->clear();
+        captureL->reserve(static_cast<size_t>(totalSamples));
+    }
+
+    RenderStats st;
+    double sumL2 = 0.0, sumR2 = 0.0, sumD2 = 0.0;
+    int done = 0;
+    while (done < totalSamples) {
+        const int n = std::min(kBlock, totalSamples - done);
+        eng.render(l.data(), r.data(), n);
+        for (int i = 0; i < n; ++i) {
+            if (!std::isfinite(l[static_cast<size_t>(i)]) || !std::isfinite(r[static_cast<size_t>(i)])) {
+                st.allFinite = false;
+            }
+            st.peak = std::max(st.peak, std::max(std::abs(l[static_cast<size_t>(i)]), std::abs(r[static_cast<size_t>(i)])));
+            sumL2 += static_cast<double>(l[static_cast<size_t>(i)]) * l[static_cast<size_t>(i)];
+            sumR2 += static_cast<double>(r[static_cast<size_t>(i)]) * r[static_cast<size_t>(i)];
+            const double d = static_cast<double>(l[static_cast<size_t>(i)]) - r[static_cast<size_t>(i)];
+            sumD2 += d * d;
+            if (captureL) {
+                captureL->push_back(l[static_cast<size_t>(i)]);
+            }
+        }
+        done += n;
+    }
+    st.rmsL = std::sqrt(sumL2 / std::max(1, totalSamples));
+    st.rmsR = std::sqrt(sumR2 / std::max(1, totalSamples));
+    st.diffRms = std::sqrt(sumD2 / std::max(1, totalSamples));
+    return st;
+}
+
+double highFreqEnergy(const std::vector<float> &sig)
+{
+    // First-difference energy (high-pass proxy)
+    double sum = 0.0;
+    for (size_t i = 1; i < sig.size(); ++i) {
+        const double d = static_cast<double>(sig[i]) - sig[i - 1];
+        sum += d * d;
+    }
+    return std::sqrt(sum / std::max<size_t>(1, sig.size()));
+}
+
+void test36VoicePolyphonyAndUnison()
+{
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+    auto p = Dm12Program::initProgram();
+    p.set(P_POLY_MODE, POLY_36);
+    p.set(P_ENV1_A, 0);
+    p.set(P_ENV1_S, 240);
+    eng.loadProgram(p);
+
+    for (int n = 36; n < 72; ++n) {
+        eng.noteOn(n, 0.85f);
+    }
+    const auto st = renderSamples(eng, 4800);
+    check(eng.activeVoiceCount() == 36, "POLY_36 must sustain 36 simultaneous voices (got " + std::to_string(eng.activeVoiceCount()) + ")");
+    check(st.allFinite, "36-voice render must produce strictly finite samples");
+    check(st.peak <= 1.0f && st.rmsL > 0.05, "36-voice render must be audible and soft-limited <= 1.0");
+
+    // Verify voice stealing above 36 stays bounded & finite
+    eng.noteOn(72, 0.9f);
+    const auto stSteal = renderSamples(eng, 1024);
+    check(eng.activeVoiceCount() == 36 && stSteal.allFinite, "Voice steal at 37th note must keep 36 active finite voices");
+
+    // Test Unison 2/3/4/6/12 counts & Pan Spread stereo width
+    const std::pair<uint8_t, int> uniCases[] = {
+        {POLY_UNI2, 2}, {POLY_UNI3, 3}, {POLY_UNI4, 4}, {POLY_UNI6, 6}, {POLY_UNI12, 12}
+    };
+    for (auto [mode, mult] : uniCases) {
+        eng.reset();
+        p.set(P_POLY_MODE, mode);
+        p.set(P_UNISON_DETUNE, 120);
+        p.set(P_VCA_PAN_SPREAD, 255); // full stereo spread
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        const auto stWide = renderSamples(eng, 4800);
+        check(eng.activeVoiceCount() == mult,
+              "Unison mode " + std::to_string(mode) + " must trigger " + std::to_string(mult) + " voices");
+        check(stWide.allFinite && stWide.diffRms > 0.01,
+              "Unison mode " + std::to_string(mode) + " with Pan Spread must produce true stereo width");
+    }
+
+    // Verify Unison-12 supports 3-note polyphony across 36 voices!
+    eng.reset();
+    p.set(P_POLY_MODE, POLY_UNI12);
+    eng.loadProgram(p);
+    eng.noteOn(48, 0.8f);
+    eng.noteOn(55, 0.8f);
+    eng.noteOn(64, 0.8f);
+    const auto stUni12 = renderSamples(eng, 2400);
+    check(eng.activeVoiceCount() == 36 && stUni12.allFinite, "Unison-12 x 3 notes must occupy all 36 voices");
+}
+
+void testOscillatorsSyncAndToneMod()
+{
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+
+    auto p = Dm12Program::initProgram();
+    p.set(P_VCF_FREQ, 255);
+    p.set(P_VCF_RES, 0);
+    p.set(P_ENV1_A, 0);
+    p.set(P_ENV1_S, 255);
+    p.set(P_OSC2_LEVEL, 0);
+
+    // OSC 1 Saw vs Pulse + PWM
+    p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC1_PULSE_EN, 0);
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> sawBuf;
+    const auto stSaw = renderSamples(eng, 4096, &sawBuf);
+    check(stSaw.allFinite && stSaw.rmsL > 0.05, "OSC1 Saw must be audible");
+
+    eng.reset();
+    p.set(P_OSC1_SAW_EN, 0);
+    p.set(P_OSC1_PULSE_EN, 1);
+    p.set(P_OSC1_PWM_SRC, 0);
+    p.set(P_OSC1_PWM_DEPTH, 220);
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> pwmBuf;
+    const auto stPwm = renderSamples(eng, 4096, &pwmBuf);
+    check(stPwm.allFinite && stPwm.rmsL > 0.02, "OSC1 narrow PWM must be audible");
+
+    // OSC 2 Tone Mod changes harmonic content vs pure square
+    eng.reset();
+    p.set(P_OSC1_PULSE_EN, 0);
+    p.set(P_OSC2_LEVEL, 255);
+    p.set(P_OSC2_TMOD_SRC, 0);
+    p.set(P_OSC2_TMOD_DEPTH, 0);
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> sqBuf;
+    (void)renderSamples(eng, 4096, &sqBuf);
+
+    eng.reset();
+    p.set(P_OSC2_TMOD_DEPTH, 220);
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> tmBuf;
+    const auto stTm = renderSamples(eng, 4096, &tmBuf);
+    check(stTm.allFinite && std::abs(highFreqEnergy(tmBuf) - highFreqEnergy(sqBuf)) > 0.005,
+          "OSC2 Tone Mod split-pulse must measurably alter harmonic spectrum");
+
+    // OSC 2 Hard Sync sweep
+    eng.reset();
+    p.set(P_OSC_SYNC_EN, 1);
+    p.set(P_OSC2_PITCH, 215); // +8 st slave
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    const auto stSync = renderSamples(eng, 4096);
+    check(stSync.allFinite && stSync.rmsL > 0.04, "OSC2 Hard Sync must render cleanly and audibly");
+}
+
+void testFiltersSelfOscHpfAndBassBoost()
+{
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+
+    // 1. 24 dB 4-pole vs 12 dB 2-pole attenuation at mid cutoff
+    auto p = Dm12Program::initProgram();
+    p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC2_LEVEL, 0);
+    p.set(P_VCF_FREQ, 96);
+    p.set(P_VCF_RES, 10);
+    p.set(P_VCF_ENV_DEPTH, 0);
+    p.set(P_ENV1_A, 0);
+    p.set(P_ENV1_S, 255);
+
+    p.set(P_VCF_2POLE, 0);
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> lp24;
+    (void)renderSamples(eng, 4096, &lp24);
+
+    eng.reset();
+    p.set(P_VCF_2POLE, 1);
+    eng.loadProgram(p);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> lp12;
+    (void)renderSamples(eng, 4096, &lp12);
+
+    check(highFreqEnergy(lp12) > highFreqEnergy(lp24) * 1.15,
+          "12 dB 2-pole VCF must pass more high-frequency energy than 24 dB 4-pole VCF");
+
+    // 2. Musical self-oscillation with zero oscillators and max resonance
+    eng.reset();
+    p.set(P_OSC1_SAW_EN, 0);
+    p.set(P_OSC1_PULSE_EN, 0);
+    p.set(P_OSC2_LEVEL, 0);
+    p.set(P_NOISE_LEVEL, 0);
+    p.set(P_VCF_2POLE, 0);
+    p.set(P_VCF_FREQ, 140);
+    p.set(P_VCF_RES, 255);
+    p.set(P_VCF_KYBD, 255);
+    eng.loadProgram(p);
+    eng.noteOn(60, 1.0f);
+    const auto stSelfOsc = renderSamples(eng, 16000);
+    check(stSelfOsc.allFinite && stSelfOsc.rmsL > 0.01,
+          "4-pole VCF at max resonance must self-oscillate cleanly with zero oscillator input");
+
+    // 3. HPF attenuation & Bass Boost gain on low bass note
+    eng.reset();
+    p = Dm12Program::initProgram();
+    p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC2_LEVEL, 0);
+    p.set(P_VCF_FREQ, 80); // lowpass to focus on bass band
+    p.set(P_VCF_ENV_DEPTH, 0);
+    p.set(P_ENV1_A, 0);
+    p.set(P_ENV1_S, 255);
+    p.set(P_HPF_FREQ, 0);
+    p.set(P_BASS_BOOST, 0);
+    eng.loadProgram(p);
+    eng.noteOn(36, 1.0f);
+    const auto stBase = renderSamples(eng, 6000);
+
+    eng.reset();
+    p.set(P_BASS_BOOST, 1);
+    eng.loadProgram(p);
+    eng.noteOn(36, 1.0f);
+    const auto stBoost = renderSamples(eng, 6000);
+    check(stBoost.rmsL > stBase.rmsL * 1.25, "Bass Boost must significantly increase sub-bass energy");
+
+    eng.reset();
+    p.set(P_BASS_BOOST, 0);
+    p.set(P_HPF_FREQ, 210);
+    eng.loadProgram(p);
+    eng.noteOn(36, 1.0f);
+    const auto stHpf = renderSamples(eng, 6000);
+    check(stHpf.rmsL < stBase.rmsL * 0.45, "HPF must attenuate low-frequency energy");
+}
+
+void testVariableCurveEnvelopesAndLfos()
+{
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+
+    auto p = Dm12Program::initProgram();
+    p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC2_LEVEL, 0);
+    p.set(P_VCF_FREQ, 255);
+    p.set(P_VCF_ENV_DEPTH, 0);
+    p.set(P_ENV1_A, 175); // ~0.68 s attack
+    p.set(P_ENV1_S, 255);
+
+    // Concave attack (curve = 0) vs Convex attack (curve = 255)
+    p.set(P_ENV1_A_CURVE, 0);
+    eng.loadProgram(p);
+    eng.noteOn(60, 1.0f);
+    const auto stConcave = renderSamples(eng, 14000);
+
+    eng.reset();
+    p.set(P_ENV1_A_CURVE, 255);
+    eng.loadProgram(p);
+    eng.noteOn(60, 1.0f);
+    const auto stConvex = renderSamples(eng, 14000);
+
+    check(stConvex.rmsL > stConcave.rmsL * 1.35,
+          "Convex Attack curve must rise measurably faster than Concave Attack curve");
+
+    // Test all 7 LFO shapes + Delay/Fade + Slew
+    for (int shape = 0; shape < NUM_LFO_SHAPES; ++shape) {
+        eng.reset();
+        p = Dm12Program::initProgram();
+        p.set(P_LFO1_SHAPE, static_cast<uint8_t>(shape));
+        p.set(P_LFO1_RATE, 150);
+        p.set(P_LFO1_DELAY, 40);
+        p.set(P_LFO1_SLEW, 40);
+        p.set(P_VCF_FREQ, 128);
+        p.set(P_VCF_LFO_DEPTH, 160);
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        const auto st = renderSamples(eng, 4800);
+        check(st.allFinite && st.rmsL > 0.01, "LFO shape " + std::to_string(shape) + " must render cleanly");
+    }
+}
+
+void testModMatrixMetaModSeqAndArp()
+{
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+
+    // 1. Meta-modulation: Mod 1 routes ModWheel -> VCF Freq (base depth 0),
+    // Mod 2 routes NoteVel -> Mod1 Depth (+120). With ModWheel=1 and Vel=1, VCF opens!
+    auto p = Dm12Program::initProgram();
+    p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC2_LEVEL, 0);
+    p.set(P_VCF_FREQ, 40);
+    p.set(P_VCF_ENV_DEPTH, 0);
+    p.set(P_ENV1_A, 0);
+    p.set(P_ENV1_S, 255);
+    p.setModSlot(0, MSRC_MOD_WHEEL, MDST_VCF_FREQ, 0);
+    p.setModSlot(1, MSRC_NOTE_VEL, MDST_MOD1_DEP, 120);
+    // Also place FX destination in slot 2 to verify it is safely ignored
+    p.setModSlot(2, MSRC_LFO1, 95, 100);
+    eng.loadProgram(p);
+
+    eng.setModWheel(0.0f);
+    eng.noteOn(48, 1.0f);
+    std::vector<float> bufClosed;
+    (void)renderSamples(eng, 4096, &bufClosed);
+
+    eng.setModWheel(1.0f);
+    std::vector<float> bufOpen;
+    const auto stMeta = renderSamples(eng, 4096, &bufOpen);
+    check(stMeta.allFinite && highFreqEnergy(bufOpen) > highFreqEnergy(bufClosed) * 1.5,
+          "Mod Matrix meta-modulation (Mod2 -> Mod1 Depth -> VCF Freq) must open filter");
+
+    // 2. Control Sequencer with skip-step & all-zero safety
+    eng.reset();
+    p = Dm12Program::initProgram();
+    p.set(P_SEQ_ENABLE, 1);
+    p.set(P_SEQ_CLOCK, 16); // 1/32 fast
+    p.set(P_SEQ_LENGTH, 3); // 4 steps
+    p.set(P_ARP_RATE, 140);
+    p.set(P_SEQ_STEP1 + 0, 240);
+    p.set(P_SEQ_STEP1 + 1, 0);   // skip step!
+    p.set(P_SEQ_STEP1 + 2, 20);
+    p.set(P_SEQ_STEP1 + 3, 200);
+    p.setModSlot(0, MSRC_CTRL_SEQ, MDST_VCF_FREQ, 96);
+    eng.loadProgram(p);
+    eng.noteOn(60, 0.9f);
+    const auto stSeq = renderSamples(eng, 16000);
+    check(stSeq.allFinite && stSeq.rmsL > 0.01, "Control Sequencer with skip steps must render cleanly");
+
+    // All-zero skip steps must never infinite-loop
+    for (int s = 0; s < 4; ++s) p.set(P_SEQ_STEP1 + s, 0);
+    eng.loadProgram(p);
+    const auto stZeroSeq = renderSamples(eng, 4000);
+    check(stZeroSeq.allFinite, "All-skip Control Sequencer must not stall or emit NaNs");
+
+    // 3. Arpeggiator modes & NRPN test
+    eng.reset();
+    p = Dm12Program::initProgram();
+    p.set(P_ARP_ON, 1);
+    p.set(P_ARP_RATE, 140);
+    p.set(P_ARP_CLOCK, 9); // 1/16
+    p.set(P_ARP_OCTAVES, 2);
+    p.set(P_ARP_GATE, 140);
+    for (int mode : {0, 1, 2, 8, 10}) {
+        p.set(P_ARP_MODE, static_cast<uint8_t>(mode));
+        eng.reset();
+        eng.loadProgram(p);
+        eng.noteOn(48, 0.9f);
+        eng.noteOn(52, 0.9f);
+        eng.noteOn(55, 0.9f);
+        const auto stArp = renderSamples(eng, 16000);
+        check(stArp.allFinite && stArp.rmsL > 0.01 && eng.telemetry().arpRunning,
+              "Arpeggiator mode " + std::to_string(mode) + " must trigger audible notes");
+    }
+
+    // 4. 14-bit NRPN decode (NRPN 39 = VCF Freq -> set to 211 = (1<<7) | 83)
+    eng.handleMidiCc(99, 0);
+    eng.handleMidiCc(98, 39);
+    eng.handleMidiCc(6, 1);
+    eng.handleMidiCc(38, 83);
+    check(eng.getParam(P_VCF_FREQ) == 211, "14-bit NRPN decode must set VCF Freq to 211");
+}
+
+void testRenderRealSyxBank(const std::string &path)
+{
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        std::cerr << "FAIL: Could not open bank for audio render test: " << path << "\n";
+        ++gFailures;
+        return;
+    }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)),
+                               std::istreambuf_iterator<char>());
+    const auto bank = parseSyxBank(bytes.data(), bytes.size());
+    check(!bank.empty(), "Bank has 0 presets: " + path);
+
+    Dm12Engine eng;
+    eng.prepare(48000.0, 256);
+
+    int audibleCount = 0;
+    int nonFiniteCount = 0;
+    for (size_t i = 0; i < bank.size(); ++i) {
+        eng.reset();
+        eng.loadProgram(bank[i]);
+        eng.noteOn(60, 0.9f);
+        eng.noteOn(64, 0.85f);
+        eng.noteOn(67, 0.85f);
+        const auto st = renderSamples(eng, 12000);
+        if (!st.allFinite) {
+            ++nonFiniteCount;
+        }
+        if (st.rmsL > 1e-4 || st.rmsR > 1e-4) {
+            ++audibleCount;
+        }
+        eng.allNotesOff();
+    }
+    check(nonFiniteCount == 0, path + ": every preset must produce 100% finite audio (bad=" + std::to_string(nonFiniteCount) + ")");
+    // Some Behringer SFX/pedal-gated presets require ModWheel/Aftertouch to open VCA/VCF; at least 90% must sound immediately on note-on.
+    check(audibleCount >= static_cast<int>(bank.size() * 9 / 10),
+          path + ": expected >=90% presets audible on triad, got " + std::to_string(audibleCount) + "/" + std::to_string(bank.size()));
+    std::cout << "  OK Audio Render: " << path << " (" << audibleCount << "/" << bank.size()
+              << " audible on triad, 0 NaN/Inf)\n";
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    std::cout << "[dm12_engine_tests] Running 36-voice DSP engine verification...\n";
+    test36VoicePolyphonyAndUnison();
+    testOscillatorsSyncAndToneMod();
+    testFiltersSelfOscHpfAndBassBoost();
+    testVariableCurveEnvelopesAndLfos();
+    testModMatrixMetaModSeqAndArp();
+
+    for (int i = 1; i < argc; ++i) {
+        testRenderRealSyxBank(argv[i]);
+    }
+
+    if (gFailures == 0) {
+        std::cout << "ALL dm12_engine_tests PASSED.\n";
+        return 0;
+    }
+    std::cerr << "dm12_engine_tests FAILED with " << gFailures << " failure(s).\n";
+    return 1;
+}

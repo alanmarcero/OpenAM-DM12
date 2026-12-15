@@ -1,0 +1,11 @@
+build/
+build-*/
+.DS_Store
+*.user
+*.suo
+*.log
+*.zip
+*.tar.gz
+OpenAM-DM12-macOS/
+OpenAM-DM12-Windows/
+OpenAM-DM12-Linux/

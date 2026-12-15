@@ -1,0 +1,266 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
+#include "Dm12Syx.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace dm12 {
+
+std::vector<uint8_t> pack7Bit(const uint8_t *raw, size_t rawLen)
+{
+    std::vector<uint8_t> out;
+    if (!raw || rawLen == 0) {
+        return out;
+    }
+
+    const size_t fullGroups = rawLen / 7;
+    const size_t rem = rawLen % 7;
+    out.reserve(fullGroups * 8 + (rem > 0 ? rem + 1 : 0));
+
+    size_t pos = 0;
+    while (pos < rawLen) {
+        const size_t count = std::min<size_t>(7, rawLen - pos);
+        uint8_t msb = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (raw[pos + i] & 0x80u) {
+                msb |= static_cast<uint8_t>(1u << i);
+            }
+        }
+        out.push_back(msb);
+        for (size_t i = 0; i < count; ++i) {
+            out.push_back(static_cast<uint8_t>(raw[pos + i] & 0x7Fu));
+        }
+        pos += count;
+    }
+    return out;
+}
+
+bool unpack7Bit(const uint8_t *packed, size_t packedLen, std::vector<uint8_t> &rawOut)
+{
+    rawOut.clear();
+    if (!packed || packedLen == 0) {
+        return false;
+    }
+
+    // Every packed byte in MIDI SysEx payload must have MSB = 0.
+    for (size_t i = 0; i < packedLen; ++i) {
+        if (packed[i] & 0x80u) {
+            return false;
+        }
+    }
+
+    // A lone MSB byte with no following data bytes is malformed.
+    if (packedLen % 8 == 1) {
+        return false;
+    }
+
+    rawOut.reserve((packedLen / 8) * 7 + (packedLen % 8 > 0 ? (packedLen % 8) - 1 : 0));
+
+    size_t pos = 0;
+    while (pos < packedLen) {
+        const uint8_t msb = packed[pos++];
+        const size_t count = std::min<size_t>(7, packedLen - pos);
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t hi = static_cast<uint8_t>(((msb >> i) & 1u) << 7);
+            rawOut.push_back(static_cast<uint8_t>(packed[pos + i] | hi));
+        }
+        pos += count;
+    }
+    return true;
+}
+
+bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProgram,
+                           bool *isEditBufferOut)
+{
+    if (!data || len < 10) {
+        return false;
+    }
+    if (data[0] != SYX_START || data[len - 1] != SYX_END) {
+        return false;
+    }
+    if (data[1] != SYX_BEHRINGER_ID0 || data[2] != SYX_BEHRINGER_ID1 ||
+        data[3] != SYX_BEHRINGER_ID2 || data[4] != SYX_DM12_MODEL) {
+        return false;
+    }
+
+    const uint8_t devId = data[5];
+    const uint8_t cmd = data[6];
+    const uint8_t ver = data[7];
+
+    if (devId & 0x80u) {
+        return false;
+    }
+    if (ver != SYX_PROTO_V6 && ver != SYX_PROTO_V7) {
+        return false;
+    }
+
+    size_t headerLen = 0;
+    uint8_t bank = 0;
+    uint8_t prog = 0;
+    bool isEditBuf = false;
+
+    if (cmd == SYX_CMD_PROGRAM_DUMP) {
+        headerLen = 10;
+        if (len <= headerLen + 1) {
+            return false;
+        }
+        bank = data[8];
+        prog = data[9];
+        if (bank > 7 || prog > 127) {
+            return false;
+        }
+    } else if (cmd == SYX_CMD_EDIT_BUFFER_DUMP) {
+        headerLen = 8;
+        isEditBuf = true;
+    } else {
+        return false;
+    }
+
+    const size_t payloadLen = len - headerLen - 1;
+    // v6: 278 packed bytes (spec) or 277 packed bytes (tight 242-byte packing)
+    // v7: 280 packed bytes (35 x 8 -> 245 raw bytes)
+    const bool validV6 = (ver == SYX_PROTO_V6) &&
+                         (payloadLen == SYX_V6_PACKED_BYTES || payloadLen == 277);
+    const bool validV7 = (ver == SYX_PROTO_V7) && (payloadLen == SYX_V7_PACKED_BYTES);
+    if (!validV6 && !validV7) {
+        return false;
+    }
+
+    std::vector<uint8_t> unpacked;
+    if (!unpack7Bit(data + headerLen, payloadLen, unpacked)) {
+        return false;
+    }
+    if (unpacked.size() < static_cast<size_t>(RAW_PROGRAM_SIZE)) {
+        return false;
+    }
+
+    Dm12Program p;
+    std::memcpy(p.raw.data(), unpacked.data(), RAW_PROGRAM_SIZE);
+    p.v7Tail = {0, 0, 0};
+    for (size_t i = 0; i < 3; ++i) {
+        const size_t idx = static_cast<size_t>(RAW_PROGRAM_SIZE) + i;
+        if (idx < unpacked.size()) {
+            p.v7Tail[i] = unpacked[idx];
+        }
+    }
+    p.protocolVersion = ver;
+    p.deviceId = devId;
+    p.bank = bank;
+    p.programNumber = prog;
+
+    outProgram = p;
+    if (isEditBufferOut) {
+        *isEditBufferOut = isEditBuf;
+    }
+    return true;
+}
+
+std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len)
+{
+    std::vector<Dm12Program> programs;
+    if (!data || len < 10) {
+        return programs;
+    }
+
+    size_t i = 0;
+    while (i < len) {
+        if (data[i] != SYX_START) {
+            ++i;
+            continue;
+        }
+        size_t end = i + 1;
+        while (end < len && data[end] != SYX_END && data[end] != SYX_START) {
+            ++end;
+        }
+        if (end < len && data[end] == SYX_END) {
+            Dm12Program prog;
+            if (parseSingleSyxMessage(data + i, end - i + 1, prog)) {
+                programs.push_back(prog);
+            }
+            i = end + 1;
+            continue;
+        }
+        // Unterminated F0 or nested F0: restart from nested F0 or finish
+        i = end;
+    }
+    return programs;
+}
+
+namespace {
+
+std::vector<uint8_t> encodePayload(const Dm12Program &prog)
+{
+    if (prog.protocolVersion == SYX_PROTO_V6) {
+        // v6 packs 243 bytes -> 34*8 + 6 = 278 packed bytes (spec: 289 total for cmd=0x02)
+        std::array<uint8_t, RAW_PROGRAM_SIZE + 1> buf{};
+        std::memcpy(buf.data(), prog.raw.data(), RAW_PROGRAM_SIZE);
+        buf[RAW_PROGRAM_SIZE] = prog.v7Tail[0];
+        return pack7Bit(buf.data(), buf.size());
+    }
+
+    // v7 packs 245 bytes -> 35*8 = 280 packed bytes (spec: 291 total for cmd=0x02)
+    std::array<uint8_t, V7_UNPACKED_SIZE> buf{};
+    std::memcpy(buf.data(), prog.raw.data(), RAW_PROGRAM_SIZE);
+    buf[RAW_PROGRAM_SIZE] = prog.v7Tail[0];
+    buf[RAW_PROGRAM_SIZE + 1] = prog.v7Tail[1];
+    buf[RAW_PROGRAM_SIZE + 2] = prog.v7Tail[2];
+    return pack7Bit(buf.data(), buf.size());
+}
+
+} // namespace
+
+std::vector<uint8_t> serializeProgramDump(const Dm12Program &prog)
+{
+    const uint8_t ver = (prog.protocolVersion == SYX_PROTO_V6) ? SYX_PROTO_V6 : SYX_PROTO_V7;
+    const auto payload = encodePayload(prog);
+
+    std::vector<uint8_t> msg;
+    msg.reserve(11 + payload.size());
+    msg.push_back(SYX_START);
+    msg.push_back(SYX_BEHRINGER_ID0);
+    msg.push_back(SYX_BEHRINGER_ID1);
+    msg.push_back(SYX_BEHRINGER_ID2);
+    msg.push_back(SYX_DM12_MODEL);
+    msg.push_back(static_cast<uint8_t>(prog.deviceId & 0x7Fu));
+    msg.push_back(SYX_CMD_PROGRAM_DUMP);
+    msg.push_back(ver);
+    msg.push_back(std::min<uint8_t>(prog.bank, 7));
+    msg.push_back(std::min<uint8_t>(prog.programNumber, 127));
+    msg.insert(msg.end(), payload.begin(), payload.end());
+    msg.push_back(SYX_END);
+    return msg;
+}
+
+std::vector<uint8_t> serializeEditBufferDump(const Dm12Program &prog)
+{
+    const uint8_t ver = (prog.protocolVersion == SYX_PROTO_V6) ? SYX_PROTO_V6 : SYX_PROTO_V7;
+    const auto payload = encodePayload(prog);
+
+    std::vector<uint8_t> msg;
+    msg.reserve(9 + payload.size());
+    msg.push_back(SYX_START);
+    msg.push_back(SYX_BEHRINGER_ID0);
+    msg.push_back(SYX_BEHRINGER_ID1);
+    msg.push_back(SYX_BEHRINGER_ID2);
+    msg.push_back(SYX_DM12_MODEL);
+    msg.push_back(static_cast<uint8_t>(prog.deviceId & 0x7Fu));
+    msg.push_back(SYX_CMD_EDIT_BUFFER_DUMP);
+    msg.push_back(ver);
+    msg.insert(msg.end(), payload.begin(), payload.end());
+    msg.push_back(SYX_END);
+    return msg;
+}
+
+std::vector<uint8_t> serializeSyxBank(const std::vector<Dm12Program> &programs)
+{
+    std::vector<uint8_t> out;
+    out.reserve(programs.size() * 291);
+    for (const auto &p : programs) {
+        const auto msg = serializeProgramDump(p);
+        out.insert(out.end(), msg.begin(), msg.end());
+    }
+    return out;
+}
+
+} // namespace dm12

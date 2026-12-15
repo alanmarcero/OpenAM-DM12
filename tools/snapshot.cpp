@@ -1,0 +1,264 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
+// Headless deterministic UI renderer & automated layout/resize/determinism/drag-drop/teardown verifier.
+#include "PluginEditor.h"
+#include "PluginProcessor.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <memory>
+
+namespace {
+
+int gFailures = 0;
+
+void check(bool cond, const juce::String &msg)
+{
+    if (!cond) {
+        std::cerr << "FAIL: " << msg << "\n";
+        ++gFailures;
+    }
+}
+
+juce::Image renderComponent(juce::Component &comp, float pixelScale = 1.0f)
+{
+    const int w = std::max(1, static_cast<int>(std::lround(static_cast<float>(comp.getWidth()) * pixelScale)));
+    const int h = std::max(1, static_cast<int>(std::lround(static_cast<float>(comp.getHeight()) * pixelScale)));
+    juce::Image img(juce::Image::ARGB, w, h, true);
+    {
+        juce::Graphics g(img);
+        g.addTransform(juce::AffineTransform::scale(pixelScale));
+        comp.paintEntireComponent(g, false);
+    }
+    return img;
+}
+
+bool saveImagePng(const juce::Image &img, const juce::File &outFile)
+{
+    outFile.getParentDirectory().createDirectory();
+    outFile.deleteFile();
+    juce::FileOutputStream fos(outFile);
+    if (!fos.openedOk()) {
+        return false;
+    }
+    juce::PNGImageFormat png;
+    return png.writeImageToStream(img, fos);
+}
+
+bool imagesBitEqual(const juce::Image &a, const juce::Image &b)
+{
+    if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) {
+        return false;
+    }
+    juce::Image::BitmapData da(a, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData db(b, juce::Image::BitmapData::readOnly);
+    for (int y = 0; y < a.getHeight(); ++y) {
+        for (int x = 0; x < a.getWidth(); ++x) {
+            if (da.getPixelColour(x, y) != db.getPixelColour(x, y)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+dm12::Telemetry makeDemoTelemetry()
+{
+    dm12::Telemetry t;
+    t.activeVoiceCount = 12;
+    t.lfo1Phase = 0.22f;
+    t.lfo2Phase = 0.61f;
+    t.lfo1Value = 0.72f;
+    t.lfo2Value = -0.35f;
+    t.env1Level = 0.85f;
+    t.env2Level = 0.64f;
+    t.env3Level = 0.42f;
+    t.seqCurrentStep = 5;
+    t.seqValue = 0.52f;
+    t.arpCurrentStep = 3;
+    t.arpRunning = true;
+    t.pitchWheel = 0.0f;
+    t.modWheel = 0.35f;
+    for (int i = 0; i < 6; ++i) {
+        t.voiceLevels[static_cast<size_t>(i)] = 0.92f - static_cast<float>(i) * 0.08f;
+    }
+    for (int i = 12; i < 18; ++i) {
+        t.voiceLevels[static_cast<size_t>(i)] = 0.76f;
+    }
+    return t;
+}
+
+void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFile)
+{
+    OpenAmDm12Processor proc;
+    proc.setUserBanksFolderForTesting(tmpDir.getChildFile("UserBanks"));
+    proc.prepareToPlay(48000.0, 256);
+
+    // 1. Factory bank loaded (128 clean-room patches)
+    check(proc.getNumBanks() >= 1, "Expected embedded factory bank");
+    check(proc.getBankSize(0) == 128, "Factory bank must contain 128 patches");
+
+    auto ed = std::make_unique<OpenAmDm12Editor>(proc);
+    ed->setSize(dm12ui::PANEL_W, dm12ui::PANEL_H);
+
+    // 2. Layout / overlap / hardware control count invariants
+    juce::String layoutRep;
+    check(ed->verifyLayoutInvariants(layoutRep), "Layout invariant failure:\n" + layoutRep);
+
+    // 3. Resize invariants across 65%, 100%, 150%
+    for (const float sc : {0.65f, 1.00f, 1.50f}) {
+        const int rw = static_cast<int>(std::lround(dm12ui::PANEL_W * sc));
+        const int rh = static_cast<int>(std::lround(dm12ui::PANEL_H * sc));
+        ed->setSize(rw, rh);
+        const auto img = renderComponent(*ed, 1.0f);
+        check(img.getWidth() == rw && img.getHeight() == rh,
+              "Resize render mismatch at scale " + juce::String(sc));
+    }
+    ed->setSize(dm12ui::PANEL_W, dm12ui::PANEL_H);
+
+    // 4. Pixel determinism check across two independent full renders
+    ed->setSyntheticTelemetryForTesting(makeDemoTelemetry());
+    const auto render1 = renderComponent(*ed, 1.0f);
+    const auto render2 = renderComponent(*ed, 1.0f);
+    check(imagesBitEqual(render1, render2), "Two consecutive renders at identical state must be bit-identical");
+
+    // 5. Drag-and-drop .syx bank import check (with official Behringer bank if provided, or exported test bank)
+    juce::File dropFile = optionalSyxFile;
+    if (!dropFile.existsAsFile()) {
+        dropFile = tmpDir.getChildFile("DropTestBank.syx");
+        juce::String expMsg;
+        check(proc.exportCurrentBankSyx(dropFile, expMsg), "Export bank for drag-drop test failed: " + expMsg);
+    }
+    check(ed->isInterestedInFileDrag({dropFile.getFullPathName()}), "Editor must accept .syx drag");
+    ed->filesDropped({dropFile.getFullPathName()}, 400, 200);
+    check(proc.getNumBanks() >= 2, "Dropping .syx file must register imported user bank");
+
+    // 6. Full state round-trip (DAW recall)
+    proc.selectBankAndSlot(0, 14);
+    proc.setRawParamFromUi(dm12::P_VCF_FREQ, 137);
+    proc.setRawParamFromUi(dm12::P_VCF_RES, 188);
+    proc.setOctaveShiftFromUi(1);
+    juce::MemoryBlock stateBlob;
+    proc.getStateInformation(stateBlob);
+
+    OpenAmDm12Processor proc2;
+    proc2.setUserBanksFolderForTesting(tmpDir.getChildFile("UserBanks"));
+    proc2.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    check(proc2.getRawParam(dm12::P_VCF_FREQ) == 137, "State round-trip VCF Freq failed");
+    check(proc2.getRawParam(dm12::P_VCF_RES) == 188, "State round-trip VCF Res failed");
+    check(proc2.getOctaveShift() == 1, "State round-trip Octave Shift failed");
+
+    // 7. Interactive teardown safety while Pitch Wheel, Keybed, and Browser are active!
+    auto makeMouse = [&](juce::Point<float> pos) {
+        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+        return juce::MouseEvent(src, pos, juce::ModifierKeys::leftButtonModifier,
+                                1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                ed.get(), ed.get(), juce::Time::getCurrentTime(), pos,
+                                juce::Time::getCurrentTime(), 1, false);
+    };
+    const auto pw = OpenAmDm12Editor::pitchWheelLogicalRect();
+    ed->mouseDown(makeMouse({pw.getCentreX(), pw.getY() + 20.0f}));
+    ed->mouseDrag(makeMouse({pw.getCentreX(), pw.getY() + 10.0f}));
+    ed->setPresetBrowserVisible(true);
+    // Destroy editor directly while drag & browser overlay are active — must tear down cleanly!
+    ed.reset();
+
+    // Process one audio block after teardown to verify pitch wheel returned to 0 safely
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    proc.processBlock(audio, midi);
+    check(std::abs(proc.getTelemetrySnapshot().pitchWheel) < 0.05f,
+          "Teardown while holding Pitch Wheel must reset pitch wheel safely");
+}
+
+void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
+{
+    OpenAmDm12Processor proc;
+    proc.setUserBanksFolderForTesting(tmpDir.getChildFile("ShotBanks"));
+    proc.prepareToPlay(48000.0, 256);
+
+    OpenAmDm12Editor ed(proc);
+    ed.setSize(dm12ui::PANEL_W, dm12ui::PANEL_H);
+    ed.setSyntheticTelemetryForTesting(makeDemoTelemetry());
+
+    // 1. preview.png: Authentic flagship DeepMind 12 front panel on Pad #1 ("Velvet Juno Pad")
+    proc.selectBankAndSlot(0, 0);
+    proc.setRawParamFromUi(dm12::P_UNISON_DETUNE, 54);
+    ed.setLcdPageForTesting(dm12ui::LcdPage::Prog);
+    ed.setPresetBrowserVisible(false);
+    check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("preview.png")), "Save preview.png");
+
+    // 2. mod-matrix.png: Interactive 8-slot Modulation Matrix in LCD + Modular patch
+    proc.selectBankAndSlot(0, 111); // "Meta-Mod Matrix"
+    ed.setLcdPageForTesting(dm12ui::LcdPage::ModMatrix);
+    ed.setPresetBrowserVisible(false);
+    check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("mod-matrix.png")), "Save mod-matrix.png");
+
+    // 3. arp-seq.png: Interactive 32-step Control Sequencer + Arp/Curves lit
+    proc.selectBankAndSlot(0, 83); // "Skip Step Groove"
+    ed.setLcdPageForTesting(dm12ui::LcdPage::CtrlSeq);
+    ed.setEnvCurvesModeForTesting(true);
+    ed.setPresetBrowserVisible(false);
+    check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("arp-seq.png")), "Save arp-seq.png");
+
+    // 4. preset-browser.png: Categorized Preset & .syx Bank Browser overlay
+    proc.selectBankAndSlot(0, 0);
+    ed.setEnvCurvesModeForTesting(false);
+    ed.setLcdPageForTesting(dm12ui::LcdPage::Prog);
+    ed.setPresetBrowserVisible(true);
+    check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("preset-browser.png")), "Save preset-browser.png");
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    bool doVerify = false;
+    bool doShots = false;
+    juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile("docs/screenshots");
+    juce::File syxArg;
+
+    for (int i = 1; i < argc; ++i) {
+        const juce::String arg(argv[i]);
+        if (arg == "--verify-ui") {
+            doVerify = true;
+        } else if (arg == "--render-screenshots") {
+            doShots = true;
+        } else if (arg == "--out-dir" && i + 1 < argc) {
+            outDir = juce::File(argv[++i]);
+        } else if (arg == "--syx" && i + 1 < argc) {
+            syxArg = juce::File(argv[++i]);
+        }
+    }
+    if (!doVerify && !doShots) {
+        doVerify = true;
+        doShots = true;
+    }
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("openam_dm12_shot_tmp");
+    tmpDir.deleteRecursively();
+    tmpDir.createDirectory();
+
+    if (doVerify) {
+        std::cout << "[OpenAMDM12Shot] Running UI/layout/resize/determinism/drop/teardown verification...\n";
+        runUiVerification(tmpDir, syxArg);
+    }
+    if (doShots) {
+        std::cout << "[OpenAMDM12Shot] Rendering deterministic PNG screenshots to "
+                  << outDir.getFullPathName() << "...\n";
+        renderScreenshots(outDir, tmpDir);
+    }
+
+    tmpDir.deleteRecursively();
+
+    if (gFailures == 0) {
+        std::cout << "ALL OpenAMDM12Shot checks PASSED.\n";
+        return 0;
+    }
+    std::cerr << "OpenAMDM12Shot FAILED with " << gFailures << " failure(s).\n";
+    return 1;
+}
