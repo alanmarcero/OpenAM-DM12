@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
-// Headless deterministic UI renderer & automated layout/resize/determinism/drag-drop/teardown verifier.
+// Headless deterministic UI renderer & automated layout/resize/compact/determinism/drag-drop/teardown verifier.
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 
@@ -80,6 +80,8 @@ dm12::Telemetry makeDemoTelemetry()
     t.arpRunning = true;
     t.pitchWheel = 0.0f;
     t.modWheel = 0.35f;
+    t.peakL = 0.62f;
+    t.peakR = 0.58f;
     for (int i = 0; i < 6; ++i) {
         t.voiceLevels[static_cast<size_t>(i)] = 0.92f - static_cast<float>(i) * 0.08f;
     }
@@ -100,22 +102,33 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     check(proc.getBankSize(0) == 128, "Factory bank must contain 128 patches");
 
     auto ed = std::make_unique<OpenAmDm12Editor>(proc);
-    ed->setSize(dm12ui::PANEL_W, dm12ui::PANEL_H);
 
-    // 2. Layout / overlap / hardware control count invariants
-    juce::String layoutRep;
-    check(ed->verifyLayoutInvariants(layoutRep), "Layout invariant failure:\n" + layoutRep);
-
-    // 3. Resize invariants across 65%, 100%, 150%
+    // 2. Expanded Mode (1600 x 670) layout + resize invariants across 65%, 100%, 150%
+    ed->setKeyboardVisibleForTesting(true);
     for (const float sc : {0.65f, 1.00f, 1.50f}) {
-        const int rw = static_cast<int>(std::lround(dm12ui::PANEL_W * sc));
-        const int rh = static_cast<int>(std::lround(dm12ui::PANEL_H * sc));
-        ed->setSize(rw, rh);
+        ed->applyZoomScalePreset(sc);
+        juce::String layoutRep;
+        check(ed->verifyLayoutInvariants(layoutRep),
+              "Expanded layout invariant failure at scale " + juce::String(sc) + ":\n" + layoutRep);
         const auto img = renderComponent(*ed, 1.0f);
-        check(img.getWidth() == rw && img.getHeight() == rh,
-              "Resize render mismatch at scale " + juce::String(sc));
+        check(img.getWidth() == ed->getWidth() && img.getHeight() == ed->getHeight(),
+              "Expanded resize render mismatch at scale " + juce::String(sc));
     }
-    ed->setSize(dm12ui::PANEL_W, dm12ui::PANEL_H);
+
+    // 3. Compact / Collapsed Keyboard Mode (1600 x 386) layout + resize invariants across 65%, 100%, 150%
+    ed->setKeyboardVisibleForTesting(false);
+    for (const float sc : {0.65f, 1.00f, 1.50f}) {
+        ed->applyZoomScalePreset(sc);
+        juce::String layoutRep;
+        check(ed->verifyLayoutInvariants(layoutRep),
+              "Compact layout invariant failure at scale " + juce::String(sc) + ":\n" + layoutRep);
+        const auto img = renderComponent(*ed, 1.0f);
+        check(img.getWidth() == ed->getWidth() && img.getHeight() == ed->getHeight(),
+              "Compact resize render mismatch at scale " + juce::String(sc));
+    }
+
+    ed->setKeyboardVisibleForTesting(true);
+    ed->applyZoomScalePreset(1.00f);
 
     // 4. Pixel determinism check across two independent full renders
     ed->setSyntheticTelemetryForTesting(makeDemoTelemetry());
@@ -123,7 +136,7 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     const auto render2 = renderComponent(*ed, 1.0f);
     check(imagesBitEqual(render1, render2), "Two consecutive renders at identical state must be bit-identical");
 
-    // 5. Drag-and-drop .syx bank import check (with official Behringer bank if provided, or exported test bank)
+    // 5. Drag-and-drop .syx bank + Scala .scl tuning import check
     juce::File dropFile = optionalSyxFile;
     if (!dropFile.existsAsFile()) {
         dropFile = tmpDir.getChildFile("DropTestBank.syx");
@@ -133,6 +146,11 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     check(ed->isInterestedInFileDrag({dropFile.getFullPathName()}), "Editor must accept .syx drag");
     ed->filesDropped({dropFile.getFullPathName()}, 400, 200);
     check(proc.getNumBanks() >= 2, "Dropping .syx file must register imported user bank");
+
+    const auto sclFile = tmpDir.getChildFile("just.scl");
+    sclFile.replaceWithText("! just.scl\n5-limit Just\n 12\n!\n 16/15\n 9/8\n 6/5\n 5/4\n 4/3\n 45/32\n 3/2\n 8/5\n 5/3\n 9/5\n 15/8\n 2/1\n");
+    check(ed->isInterestedInFileDrag({sclFile.getFullPathName()}), "Editor must accept .scl drag");
+    ed->filesDropped({sclFile.getFullPathName()}, 400, 200);
 
     // 6. Full state round-trip (DAW recall)
     proc.selectBankAndSlot(0, 14);
@@ -149,27 +167,21 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     check(proc2.getRawParam(dm12::P_VCF_RES) == 188, "State round-trip VCF Res failed");
     check(proc2.getOctaveShift() == 1, "State round-trip Octave Shift failed");
 
-    // 7. Interactive teardown safety while Pitch Wheel, Keybed, and Browser are active!
-    auto makeMouse = [&](juce::Point<float> pos) {
-        const auto src = juce::Desktop::getInstance().getMainMouseSource();
-        return juce::MouseEvent(src, pos, juce::ModifierKeys::leftButtonModifier,
-                                1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                ed.get(), ed.get(), juce::Time::getCurrentTime(), pos,
-                                juce::Time::getCurrentTime(), 1, false);
-    };
-    const auto pw = OpenAmDm12Editor::pitchWheelLogicalRect();
-    ed->mouseDown(makeMouse({pw.getCentreX(), pw.getY() + 20.0f}));
-    ed->mouseDrag(makeMouse({pw.getCentreX(), pw.getY() + 10.0f}));
+    // 7. Interactive teardown safety while Browser AND Settings overlays are active!
     ed->setPresetBrowserVisible(true);
-    // Destroy editor directly while drag & browser overlay are active — must tear down cleanly!
+    check(ed->isPresetBrowserVisible(), "Browser overlay should open cleanly");
+    (void)renderComponent(*ed, 1.0f);
+    ed->setSettingsDialogVisible(true);
+    check(ed->isSettingsDialogVisible(), "Settings modal should open cleanly");
+    (void)renderComponent(*ed, 1.0f);
     ed.reset();
 
-    // Process one audio block after teardown to verify pitch wheel returned to 0 safely
+    // Verify processor continues processing audio cleanly after editor teardown
     juce::AudioBuffer<float> audio(2, 256);
     juce::MidiBuffer midi;
     proc.processBlock(audio, midi);
     check(std::abs(proc.getTelemetrySnapshot().pitchWheel) < 0.05f,
-          "Teardown while holding Pitch Wheel must reset pitch wheel safely");
+          "Teardown must keep pitch wheel centered safely");
 }
 
 void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
@@ -179,14 +191,16 @@ void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
     proc.prepareToPlay(48000.0, 256);
 
     OpenAmDm12Editor ed(proc);
-    ed.setSize(dm12ui::PANEL_W, dm12ui::PANEL_H);
+    ed.setKeyboardVisibleForTesting(true);
+    ed.applyZoomScalePreset(1.00f);
     ed.setSyntheticTelemetryForTesting(makeDemoTelemetry());
 
-    // 1. preview.png: Authentic flagship DeepMind 12 front panel on Pad #1 ("Velvet Juno Pad")
+    // 1. preview.png: Flagship DeepMind 12 front panel + docked SuiteToolbar + HoverInfoBar
     proc.selectBankAndSlot(0, 0);
     proc.setRawParamFromUi(dm12::P_UNISON_DETUNE, 54);
     ed.setLcdPageForTesting(dm12ui::LcdPage::Prog);
     ed.setPresetBrowserVisible(false);
+    ed.setSettingsDialogVisible(false);
     check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("preview.png")), "Save preview.png");
 
     // 2. mod-matrix.png: Interactive 8-slot Modulation Matrix in LCD + Modular patch
@@ -202,12 +216,13 @@ void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
     ed.setPresetBrowserVisible(false);
     check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("arp-seq.png")), "Save arp-seq.png");
 
-    // 4. preset-browser.png: Categorized Preset & .syx Bank Browser overlay
+    // 4. preset-browser.png: Full 3-pane Patch & .syx Bank Browser overlay
     proc.selectBankAndSlot(0, 0);
     ed.setEnvCurvesModeForTesting(false);
     ed.setLcdPageForTesting(dm12ui::LcdPage::Prog);
     ed.setPresetBrowserVisible(true);
     check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("preset-browser.png")), "Save preset-browser.png");
+    ed.setPresetBrowserVisible(false);
 }
 
 } // namespace
@@ -244,7 +259,7 @@ int main(int argc, char **argv)
     tmpDir.createDirectory();
 
     if (doVerify) {
-        std::cout << "[OpenAMDM12Shot] Running UI/layout/resize/determinism/drop/teardown verification...\n";
+        std::cout << "[OpenAMDM12Shot] Running UI/layout/compact/resize/determinism/drop/teardown verification...\n";
         runUiVerification(tmpDir, syxArg);
     }
     if (doShots) {

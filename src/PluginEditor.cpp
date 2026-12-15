@@ -4,75 +4,494 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
 
 namespace {
 
-constexpr float kMinScale = 0.65f;
-constexpr float kMaxScale = 1.50f;
-constexpr float kDefaultScale = 0.85f; // 1360 x 527 fits comfortably on laptop displays
+constexpr float kMinScale = 0.50f;
+constexpr float kMaxScale = 2.00f;
+constexpr float kDefaultScale = 0.85f;
+constexpr int kMacroStripHeight = 28;
+constexpr double kTapHoldLongPressMs = 450.0;
 
-// Two-octave QWERTY computer keyboard map (lower row Z..M = C3..B3, upper row Q..U = C4..B4)
-int qwertyCharToMidi(int keyChar) noexcept
+struct QwertyKeyDef {
+    int keyChar;
+    int midiNote;
+};
+
+constexpr std::array<QwertyKeyDef, 27> kQwertyKeys = {{
+    {'z', 48}, {'s', 49}, {'x', 50}, {'d', 51}, {'c', 52}, {'v', 53},
+    {'g', 54}, {'b', 55}, {'h', 56}, {'n', 57}, {'j', 58}, {'m', 59},
+    {',', 60},
+    {'q', 60}, {'2', 61}, {'w', 62}, {'3', 63}, {'e', 64}, {'r', 65},
+    {'5', 66}, {'t', 67}, {'6', 68}, {'y', 69}, {'7', 70}, {'u', 71},
+    {'i', 72}, {'9', 73}
+}};
+
+int findQwertyKeyIndex(int textChar) noexcept
 {
-    switch (keyChar) {
-        // Lower octave C3..E4
-        case 'z': case 'Z': return 48; // C3
-        case 's': case 'S': return 49; // C#3
-        case 'x': case 'X': return 50; // D3
-        case 'd': case 'D': return 51; // D#3
-        case 'c': case 'C': return 52; // E3
-        case 'v': case 'V': return 53; // F3
-        case 'g': case 'G': return 54; // F#3
-        case 'b': case 'B': return 55; // G3
-        case 'h': case 'H': return 56; // G#3
-        case 'n': case 'N': return 57; // A3
-        case 'j': case 'J': return 58; // A#3
-        case 'm': case 'M': return 59; // B3
-        case ',':           return 60; // C4
-        // Upper octave C4..E5
-        case 'q': case 'Q': return 60; // C4
-        case '2':           return 61; // C#4
-        case 'w': case 'W': return 62; // D4
-        case '3':           return 63; // D#4
-        case 'e': case 'E': return 64; // E4
-        case 'r': case 'R': return 65; // F4
-        case '5':           return 66; // F#4
-        case 't': case 'T': return 67; // G4
-        case '6':           return 68; // G#4
-        case 'y': case 'Y': return 69; // A4
-        case '7':           return 70; // A#4
-        case 'u': case 'U': return 71; // B4
-        case 'i': case 'I': return 72; // C5
-        default:            return -1;
+    const int low = (textChar >= 'A' && textChar <= 'Z') ? (textChar + 32) : textChar;
+    for (size_t i = 0; i < kQwertyKeys.size(); ++i) {
+        if (kQwertyKeys[i].keyChar == low) {
+            return static_cast<int>(i);
+        }
     }
+    return -1;
 }
 
-juce::Rectangle<float> browserCardRect() noexcept
+bool isQwertyPhysicalKeyDown(int lowChar) noexcept
 {
-    return {150.0f, 52.0f, 1300.0f, 516.0f};
+    if (juce::KeyPress::isKeyCurrentlyDown(lowChar)) {
+        return true;
+    }
+    if (lowChar >= 'a' && lowChar <= 'z') {
+        return juce::KeyPress::isKeyCurrentlyDown(lowChar - 32);
+    }
+    return false;
+}
+
+bool isTextEditorFocused() noexcept
+{
+    auto *focused = juce::Component::getCurrentlyFocusedComponent();
+    return dynamic_cast<juce::TextEditor *>(focused) != nullptr;
+}
+
+float masterDbToNorm(float db) noexcept
+{
+    return std::clamp((db + 36.0f) / 42.0f, 0.0f, 1.0f);
+}
+
+float masterNormToDb(float norm01) noexcept
+{
+    return std::clamp(norm01, 0.0f, 1.0f) * 42.0f - 36.0f;
+}
+
+juce::Colour dm12BrandAccent(suite::UiTheme theme) noexcept
+{
+    if (theme == suite::UiTheme::HighContrast) {
+        return juce::Colour(0xFFFFDD00);
+    }
+    return juce::Colour(0xFF4BE4FF);
 }
 
 } // namespace
 
+// ============================================================================
+// Inner PanelCanvas (logical 1600 x 620 or 1600 x 336 transformed by szoom::Driver)
+// ============================================================================
+class OpenAmDm12Editor::PanelCanvas final : public juce::Component {
+public:
+    explicit PanelCanvas(OpenAmDm12Editor &owner) : owner_(owner)
+    {
+        setOpaque(true);
+        setTitle("OpenAM-DM12 Front Panel");
+        setDescription("DeepMind 12 hardware-style 26-fader synthesizer control deck, monochrome LCD, and 49-key keybed");
+    }
+
+    void paint(juce::Graphics &g) override { owner_.paintPanelCanvas(g); }
+    void mouseMove(const juce::MouseEvent &e) override { owner_.panelMouseMove(e); }
+    void mouseExit(const juce::MouseEvent &e) override { owner_.panelMouseExit(e); }
+    void mouseDown(const juce::MouseEvent &e) override { owner_.panelMouseDown(e); }
+    void mouseDrag(const juce::MouseEvent &e) override { owner_.panelMouseDrag(e); }
+    void mouseUp(const juce::MouseEvent &e) override { owner_.panelMouseUp(e); }
+    void mouseDoubleClick(const juce::MouseEvent &e) override { owner_.panelMouseDoubleClick(e); }
+    void mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &w) override
+    {
+        owner_.panelMouseWheelMove(e, w);
+    }
+
+private:
+    OpenAmDm12Editor &owner_;
+};
+
+// ============================================================================
+// Collapsible 8-Macro Horizontal Strip (28px tall when visible)
+// ============================================================================
+class OpenAmDm12Editor::MacroStripComponent final : public juce::Component {
+public:
+    MacroStripComponent(OpenAmDm12Processor &proc, OpenAmDm12Editor &owner)
+        : proc_(proc), owner_(owner)
+    {
+        setTitle("8 Assignable Macros");
+        setDescription("Drag macros to modulate up to 4 targets each; right-click or Alt-click for Lock and MIDI CC Learn");
+    }
+
+    void setTheme(const suite::ToolbarTheme &t)
+    {
+        theme_ = t;
+        repaint();
+    }
+
+    void paint(juce::Graphics &g) override
+    {
+        const auto b = getLocalBounds();
+        g.fillAll(theme_.bg);
+        g.setColour(theme_.border);
+        g.fillRect(0, b.getBottom() - 1, b.getWidth(), 1);
+
+        const auto ext = proc_.getExtendedSettings();
+        const int n = suite::ExtendedSettings::kNumMacros;
+        const float pad = 6.0f;
+        const float gap = 6.0f;
+        const float cellW = (static_cast<float>(b.getWidth()) - pad * 2.0f - gap * static_cast<float>(n - 1))
+                          / static_cast<float>(n);
+
+        for (int i = 0; i < n; ++i) {
+            const auto cell = cellBounds(i, cellW, pad, gap);
+            const float val = proc_.getMacroValue(i);
+            const bool hov = (hovered_ == i);
+            const bool act = (dragging_ == i);
+
+            g.setColour(theme_.surface);
+            g.fillRoundedRectangle(cell, 3.0f);
+
+            const auto fillR = cell.reduced(1.0f);
+            g.setColour(theme_.accent.withAlpha(act ? 0.45f : (hov ? 0.34f : 0.24f)));
+            g.fillRoundedRectangle(fillR.withWidth(fillR.getWidth() * std::clamp(val, 0.0f, 1.0f)), 2.0f);
+
+            g.setColour(act ? theme_.accent : (hov ? theme_.ink.withAlpha(0.7f) : theme_.border));
+            g.drawRoundedRectangle(cell, 3.0f, 1.0f);
+
+            int targetCount = 0;
+            for (const auto &t : ext.macros[static_cast<size_t>(i)].targets) {
+                if (t.paramId.isNotEmpty() && std::abs(t.depth) > 1e-4f) {
+                    ++targetCount;
+                }
+            }
+
+            const juce::String name = ext.macros[static_cast<size_t>(i)].name.isNotEmpty()
+                ? ext.macros[static_cast<size_t>(i)].name
+                : ("M" + juce::String(i + 1));
+            const juce::String label = (targetCount > 0)
+                ? (name + " (" + juce::String(targetCount) + ")")
+                : name;
+
+            g.setFont(juce::FontOptions(10.5f));
+            g.setColour(theme_.ink);
+            g.drawText(label, cell.reduced(5.0f, 0.0f), juce::Justification::centredLeft, true);
+
+            g.setColour(theme_.muted);
+            g.drawText(juce::String(static_cast<int>(std::lround(val * 100.0f))) + "%",
+                       cell.reduced(5.0f, 0.0f), juce::Justification::centredRight, false);
+
+            if (owner_.ccBadgesEnabled_) {
+                const int cc = proc_.midiCc().assignment(OpenAmDm12Processor::macroIdForIndex(i));
+                if (cc >= 0) {
+                    dm12ui::drawCcBadge(g, cell, cc);
+                }
+            }
+        }
+    }
+
+    void mouseMove(const juce::MouseEvent &e) override
+    {
+        const int idx = hitIndex(e.position);
+        if (idx != hovered_) {
+            hovered_ = idx;
+            repaint();
+        }
+        if (idx >= 0) {
+            const auto pid = OpenAmDm12Processor::macroIdForIndex(idx);
+            const auto ext = proc_.getExtendedSettings();
+            const juce::String name = ext.macros[static_cast<size_t>(idx)].name;
+            const int pct = static_cast<int>(std::lround(proc_.getMacroValue(idx) * 100.0f));
+            owner_.hoverBar_.setInfo(name, juce::String(pct) + "%",
+                                     proc_.midiCc().assignment(pid),
+                                     proc_.midiCc().isLocked(pid),
+                                     proc_.midiCc().isLearning(pid),
+                                     "Drag macro slider (Shift = fine, double-click = reset, right-click = Lock/CC)");
+        }
+    }
+
+    void mouseExit(const juce::MouseEvent &) override
+    {
+        if (hovered_ >= 0) {
+            hovered_ = -1;
+            repaint();
+        }
+    }
+
+    void mouseDown(const juce::MouseEvent &e) override
+    {
+        const int idx = hitIndex(e.position);
+        if (idx < 0) {
+            return;
+        }
+        const auto pid = OpenAmDm12Processor::macroIdForIndex(idx);
+        if (e.mods.isPopupMenu() || e.mods.isAltDown()) {
+            owner_.showParamContextMenu(pid, e.getScreenPosition());
+            return;
+        }
+        dragging_ = idx;
+        dragStartX_ = e.position.x;
+        dragStartVal_ = proc_.getMacroValue(idx);
+        lastShift_ = e.mods.isShiftDown();
+        if (auto *p = proc_.apvts().getParameter(pid)) {
+            p->beginChangeGesture();
+        }
+        if (!e.mods.isShiftDown()) {
+            const float norm = normFromX(idx, e.position.x);
+            proc_.setMacroValueFromUi(idx, norm);
+            dragStartVal_ = norm;
+            dragStartX_ = e.position.x;
+        }
+        repaint();
+    }
+
+    void mouseDrag(const juce::MouseEvent &e) override
+    {
+        if (dragging_ < 0) {
+            return;
+        }
+        const bool shift = e.mods.isShiftDown();
+        if (shift != lastShift_) {
+            dragStartX_ = e.position.x;
+            dragStartVal_ = proc_.getMacroValue(dragging_);
+            lastShift_ = shift;
+        }
+        const float dx = e.position.x - dragStartX_;
+        const float span = std::max(40.0f, static_cast<float>(getWidth()) / 8.0f);
+        const float scale = shift ? 0.20f : 1.0f;
+        const float next = std::clamp(dragStartVal_ + (dx / span) * scale, 0.0f, 1.0f);
+        proc_.setMacroValueFromUi(dragging_, next);
+        repaint();
+    }
+
+    void mouseUp(const juce::MouseEvent &) override
+    {
+        if (dragging_ >= 0) {
+            if (auto *p = proc_.apvts().getParameter(OpenAmDm12Processor::macroIdForIndex(dragging_))) {
+                p->endChangeGesture();
+            }
+            dragging_ = -1;
+            repaint();
+        }
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent &e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isAltDown()) {
+            return;
+        }
+        const int idx = hitIndex(e.position);
+        if (idx >= 0) {
+            proc_.setMacroValueFromUi(idx, 0.0f);
+            repaint();
+        }
+    }
+
+    void mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel) override
+    {
+        if (!owner_.scrollWheelEnabled_ || std::abs(wheel.deltaY) < 0.0001f) {
+            return;
+        }
+        const int idx = hitIndex(e.position);
+        if (idx < 0) {
+            return;
+        }
+        const float dir = (wheel.deltaY > 0.0f) ? 1.0f : -1.0f;
+        const float step = e.mods.isShiftDown() ? 0.01f : 0.04f;
+        proc_.setMacroValueFromUi(idx, std::clamp(proc_.getMacroValue(idx) + dir * step, 0.0f, 1.0f));
+        repaint();
+    }
+
+private:
+    juce::Rectangle<float> cellBounds(int i, float cellW, float pad, float gap) const noexcept
+    {
+        return {pad + static_cast<float>(i) * (cellW + gap), 4.0f, cellW, static_cast<float>(getHeight()) - 8.0f};
+    }
+
+    int hitIndex(juce::Point<float> pos) const noexcept
+    {
+        const int n = suite::ExtendedSettings::kNumMacros;
+        const float pad = 6.0f;
+        const float gap = 6.0f;
+        const float cellW = (static_cast<float>(getWidth()) - pad * 2.0f - gap * static_cast<float>(n - 1))
+                          / static_cast<float>(n);
+        for (int i = 0; i < n; ++i) {
+            if (cellBounds(i, cellW, pad, gap).contains(pos)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    float normFromX(int i, float x) const noexcept
+    {
+        const int n = suite::ExtendedSettings::kNumMacros;
+        const float pad = 6.0f;
+        const float gap = 6.0f;
+        const float cellW = (static_cast<float>(getWidth()) - pad * 2.0f - gap * static_cast<float>(n - 1))
+                          / static_cast<float>(n);
+        const auto r = cellBounds(i, cellW, pad, gap);
+        return std::clamp((x - r.getX()) / std::max(1.0f, r.getWidth()), 0.0f, 1.0f);
+    }
+
+    OpenAmDm12Processor &proc_;
+    OpenAmDm12Editor &owner_;
+    suite::ToolbarTheme theme_;
+    int hovered_ = -1;
+    int dragging_ = -1;
+    float dragStartX_ = 0.0f;
+    float dragStartVal_ = 0.0f;
+    bool lastShift_ = false;
+};
+
+// ============================================================================
+// OpenAmDm12Editor
+// ============================================================================
 OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
     : AudioProcessorEditor(&processor), processor_(processor)
 {
-    setWantsKeyboardFocus(true);
+    setTitle("OpenAM-DM12 Synthesizer");
+    setDescription("OpenAM-DM12 36-voice analog-modeled synthesizer with DeepMind 12 SysEx support");
     setOpaque(true);
-    chassisBg_ = dm12ui::buildChassisBackground();
+    setWantsKeyboardFocus(true);
+
+    const auto initExt = processor_.getExtendedSettings();
+    uiTheme_ = initExt.theme;
+    keyboardVisible_ = initExt.keyboardVisible;
+    macroStripVisible_ = initExt.macroStripVisible;
+    hoverBarVisible_ = initExt.hoverBarEnabled;
+    qwertyCaptureEnabled_ = initExt.qwertyCaptureEnabled;
+    scrollWheelEnabled_ = initExt.scrollWheelEnabled;
+    tooltipsEnabled_ = initExt.tooltipsEnabled;
+    ccBadgesEnabled_ = initExt.ccBadgesEnabled;
+    reducedMotion_ = initExt.reducedMotion;
+    uiScale_ = std::clamp(initExt.uiScale > 0.05f ? initExt.uiScale : kDefaultScale, kMinScale, kMaxScale);
+
+    if (tooltipsEnabled_) {
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+    }
+
     buildControls();
+    chassisBg_ = dm12ui::buildChassisBackground(uiTheme_, !keyboardVisible_);
 
-    const int initW = static_cast<int>(std::lround(dm12ui::PANEL_W * kDefaultScale));
-    const int initH = static_cast<int>(std::lround(dm12ui::PANEL_H * kDefaultScale));
-    setResizable(true, false);
-    getConstrainer()->setFixedAspectRatio(static_cast<double>(dm12ui::PANEL_W) / static_cast<double>(dm12ui::PANEL_H));
-    setResizeLimits(static_cast<int>(dm12ui::PANEL_W * kMinScale),
-                    static_cast<int>(dm12ui::PANEL_H * kMinScale),
-                    static_cast<int>(dm12ui::PANEL_W * kMaxScale),
-                    static_cast<int>(dm12ui::PANEL_H * kMaxScale));
-    setSize(initW, initH);
+    // 1. Top SuiteToolbar (showPostFx = false for dry 36-voice path; showMacrosToggle = true)
+    suite::SuiteToolbar::Callbacks tbCb;
+    tbCb.onOpenBrowser = [this]() { openPatchBrowserOverlay(); };
+    tbCb.onPrevPatch = [this]() {
+        processor_.stepProgram(-1);
+        panelCanvas_->repaint();
+    };
+    tbCb.onNextPatch = [this]() {
+        processor_.stepProgram(1);
+        panelCanvas_->repaint();
+    };
+    tbCb.onUndo = [this]() {
+        if (processor_.performUndo()) {
+            lcdState_.showBanner("UNDO");
+            panelCanvas_->repaint();
+        }
+    };
+    tbCb.onRedo = [this]() {
+        if (processor_.performRedo()) {
+            lcdState_.showBanner("REDO");
+            panelCanvas_->repaint();
+        }
+    };
+    tbCb.onSelectAb = [this](int slot) {
+        processor_.selectAbSlot(slot);
+        lcdState_.showBanner(slot == 0 ? "COMPARE SLOT A" : "COMPARE SLOT B");
+        panelCanvas_->repaint();
+    };
+    tbCb.onCopyAb = [this]() {
+        const int active = processor_.abActiveSlot();
+        processor_.copyActiveAbSlot();
+        lcdState_.showBanner(active == 0 ? "COPIED A -> B" : "COPIED B -> A");
+        panelCanvas_->repaint();
+    };
+    tbCb.onPanic = [this]() {
+        processor_.uiPanic();
+        releaseAllPerformanceInputs();
+        lcdState_.showBanner("MIDI PANIC (ALL NOTES OFF)");
+        panelCanvas_->repaint();
+    };
+    tbCb.onMasterVolumeChanged = [this](float db) {
+        processor_.setMasterVolumeFromUi(masterDbToNorm(db));
+        auto s = processor_.getExtendedSettings();
+        s.rt.masterVolumeDb = db;
+        processor_.applyExtendedSettings(s, false);
+        panelCanvas_->repaint();
+    };
+    tbCb.onLimiterModeChanged = [this](int mode) {
+        auto s = processor_.getExtendedSettings();
+        s.rt.limiterMode = std::clamp(mode, 0, 3);
+        processor_.applyExtendedSettings(s);
+    };
+    tbCb.onMasterLockToggled = [this](bool locked) {
+        processor_.midiCc().setLocked(OpenAmDm12Processor::kMasterVolId, locked);
+        auto s = processor_.getExtendedSettings();
+        s.rt.lockMasterSection = locked;
+        processor_.applyExtendedSettings(s);
+    };
+    tbCb.onToggleMacros = [this]() {
+        auto s = processor_.getExtendedSettings();
+        s.macroStripVisible = !s.macroStripVisible;
+        processor_.applyExtendedSettings(s);
+        applyUiSettings(s, true);
+    };
+    tbCb.onZoomSelected = [this](float sc) { applyZoomScalePreset(sc); };
+    tbCb.onToggleKeyboard = [this]() {
+        auto s = processor_.getExtendedSettings();
+        s.keyboardVisible = !s.keyboardVisible;
+        processor_.applyExtendedSettings(s);
+        applyUiSettings(s, true);
+    };
+    tbCb.onOpenSettings = [this]() { openSettingsOverlay(); };
+    tbCb.onRenderWav = [this]() { return processor_.renderPreviewWavFile(); };
+    tbCb.onRenderMidi = [this]() { return processor_.renderPatternMidiFile(); };
 
+    toolbar_ = std::make_unique<suite::SuiteToolbar>(std::move(tbCb), true, false, true, true);
+    addAndMakeVisible(*toolbar_);
+
+    macroStrip_ = std::make_unique<MacroStripComponent>(processor_, *this);
+    addChildComponent(*macroStrip_);
+    macroStrip_->setVisible(macroStripVisible_);
+
+    // 2. Clipped panel viewport hosting logical PanelCanvas + szoom::Driver
+    panelViewport_.setInterceptsMouseClicks(false, true);
+    addAndMakeVisible(panelViewport_);
+
+    panelCanvas_ = std::make_unique<PanelCanvas>(*this);
+    panelCanvas_->setBounds(0, 0, dm12ui::PANEL_W, activePanelLogicalHeight());
+    panelViewport_.addAndMakeVisible(*panelCanvas_);
+
+    sectionZoom_ = std::make_unique<szoom::Driver>(
+        panelViewport_, *panelCanvas_,
+        static_cast<float>(dm12ui::PANEL_W),
+        static_cast<float>(activePanelLogicalHeight()),
+        juce::Colour(0xFF5CEBFF),
+        juce::Colour(0xFFEAF2F8),
+        juce::Colour(0xFF282D35),
+        juce::Colour(0xFF14171C));
+    sectionZoom_->setReducedMotion(reducedMotion_);
+    sectionZoom_->onTabPopupMenu = [this](int sectionIdx, const juce::MouseEvent &ev) {
+        showSectionContextMenu(sectionIdx, ev.getScreenPosition());
+    };
+    configureSectionZoom();
+
+    // 3. Bottom HoverInfoBar
+    addChildComponent(hoverBar_);
+    hoverBar_.setVisible(hoverBarVisible_);
+    hoverBar_.clearInfo();
+
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, dm12BrandAccent(uiTheme_));
+    toolbar_->setTheme(th);
+    macroStrip_->setTheme(th);
+    hoverBar_.setTheme(th);
+    toolbar_->setKeyboardVisibleState(keyboardVisible_);
+    toolbar_->setMacrosVisibleState(macroStripVisible_);
+    toolbar_->setMasterState(masterNormToDb(processor_.getMasterVolume()),
+                             initExt.rt.limiterMode,
+                             initExt.rt.lockMasterSection || processor_.midiCc().isLocked(OpenAmDm12Processor::kMasterVolId));
+    toolbar_->setZoomPercent(static_cast<int>(std::lround(uiScale_ * 100.0f)));
+
+    // 4. Resize constraints + initial geometry
+    setConstrainer(&constrainer_);
+    setResizable(true, true);
+    updateWindowGeometryForScale(uiScale_);
+
+    syncToolbarState(processor_.getFullTelemetrySnapshot());
     startTimerHz(30);
 }
 
@@ -80,20 +499,158 @@ OpenAmDm12Editor::~OpenAmDm12Editor()
 {
     stopTimer();
     activeChooser_.reset();
-    // Release any held UI notes/wheels cleanly on teardown
-    if (activeMouseKeyMidi_ >= 0) {
-        processor_.uiNoteOff(activeMouseKeyMidi_);
-        activeMouseKeyMidi_ = -1;
+    endActiveDragGesture();
+    releaseAllPerformanceInputs();
+    processor_.triggerAutoAudition(false);
+    settingsOverlay_.reset();
+    browserOverlay_.reset();
+    sectionZoom_.reset();
+    panelCanvas_.reset();
+    macroStrip_.reset();
+    toolbar_.reset();
+    tooltipWindow_.reset();
+}
+
+int OpenAmDm12Editor::topChromeHeight() const noexcept
+{
+    return suite::SuiteToolbar::kBarHeight + (macroStripVisible_ ? kMacroStripHeight : 0);
+}
+
+int OpenAmDm12Editor::bottomChromeHeight() const noexcept
+{
+    return hoverBarVisible_ ? suite::HoverInfoBar::kBarHeight : 0;
+}
+
+int OpenAmDm12Editor::activePanelLogicalHeight() const noexcept
+{
+    return keyboardVisible_ ? dm12ui::PANEL_H : dm12ui::PANEL_H_COMPACT;
+}
+
+void OpenAmDm12Editor::updateWindowGeometryForScale(float scale)
+{
+    inLayoutUpdate_ = true;
+    uiScale_ = std::clamp(scale, kMinScale, kMaxScale);
+    const int panelH = activePanelLogicalHeight();
+    const int chromeH = topChromeHeight() + bottomChromeHeight();
+    const int targetW = static_cast<int>(std::lround(static_cast<float>(dm12ui::PANEL_W) * uiScale_));
+    const int targetH = static_cast<int>(std::lround(static_cast<float>(panelH) * uiScale_)) + chromeH;
+
+    constrainer_.setFixedAspectRatio(static_cast<double>(targetW) / static_cast<double>(std::max(1, targetH)));
+    const int minW = static_cast<int>(std::lround(static_cast<float>(dm12ui::PANEL_W) * kMinScale));
+    const int minH = static_cast<int>(std::lround(static_cast<float>(panelH) * kMinScale)) + chromeH;
+    const int maxW = static_cast<int>(std::lround(static_cast<float>(dm12ui::PANEL_W) * kMaxScale));
+    const int maxH = static_cast<int>(std::lround(static_cast<float>(panelH) * kMaxScale)) + chromeH;
+    constrainer_.setSizeLimits(minW, minH, maxW, maxH);
+
+    if (toolbar_ != nullptr) {
+        toolbar_->setZoomPercent(static_cast<int>(std::lround(uiScale_ * 100.0f)));
     }
-    if (uiPitchWheelPos_ != 0.0f) {
-        processor_.uiPitchWheel(0.0f);
+    setSize(targetW, targetH);
+    inLayoutUpdate_ = false;
+    resized();
+}
+
+void OpenAmDm12Editor::applyZoomScalePreset(float scale)
+{
+    float chosen = scale;
+    if (scale <= 0.0f) {
+        const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()
+            ? juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea
+            : juce::Rectangle<int>(0, 0, 1440, 900);
+        const int chromeH = topChromeHeight() + bottomChromeHeight();
+        const float sx = static_cast<float>(area.getWidth() - 40) / static_cast<float>(dm12ui::PANEL_W);
+        const float sy = static_cast<float>(area.getHeight() - chromeH - 80) / static_cast<float>(activePanelLogicalHeight());
+        chosen = std::clamp(std::min(sx, sy), kMinScale, kMaxScale);
     }
-    for (int m = 0; m < 128; ++m) {
-        if (qwertyNotesDown_[static_cast<size_t>(m)]) {
-            processor_.uiNoteOff(m);
-            qwertyNotesDown_[static_cast<size_t>(m)] = false;
+    auto s = processor_.getExtendedSettings();
+    s.uiScale = std::clamp(chosen, kMinScale, kMaxScale);
+    processor_.applyExtendedSettings(s, false);
+    updateWindowGeometryForScale(s.uiScale);
+}
+
+void OpenAmDm12Editor::applyUiSettings(const suite::ExtendedSettings &s, bool updateWindowSize)
+{
+    const bool themeChanged = (uiTheme_ != s.theme);
+    const bool kbChanged = (keyboardVisible_ != s.keyboardVisible);
+    const bool macroChanged = (macroStripVisible_ != s.macroStripVisible);
+    const bool hoverChanged = (hoverBarVisible_ != s.hoverBarEnabled);
+
+    uiTheme_ = s.theme;
+    keyboardVisible_ = s.keyboardVisible;
+    macroStripVisible_ = s.macroStripVisible;
+    hoverBarVisible_ = s.hoverBarEnabled;
+    qwertyCaptureEnabled_ = s.qwertyCaptureEnabled;
+    scrollWheelEnabled_ = s.scrollWheelEnabled;
+    tooltipsEnabled_ = s.tooltipsEnabled;
+    ccBadgesEnabled_ = s.ccBadgesEnabled;
+    reducedMotion_ = s.reducedMotion;
+
+    if (tooltipsEnabled_ && tooltipWindow_ == nullptr) {
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+    } else if (!tooltipsEnabled_) {
+        tooltipWindow_.reset();
+    }
+
+    if (themeChanged || kbChanged) {
+        chassisBg_ = dm12ui::buildChassisBackground(uiTheme_, !keyboardVisible_);
+    }
+
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, dm12BrandAccent(uiTheme_));
+    if (toolbar_ != nullptr) {
+        toolbar_->setTheme(th);
+        toolbar_->setKeyboardVisibleState(keyboardVisible_);
+        toolbar_->setMacrosVisibleState(macroStripVisible_);
+        toolbar_->setMasterState(masterNormToDb(processor_.getMasterVolume()),
+                                 s.rt.limiterMode,
+                                 s.rt.lockMasterSection || processor_.midiCc().isLocked(OpenAmDm12Processor::kMasterVolId));
+    }
+    if (macroStrip_ != nullptr) {
+        macroStrip_->setTheme(th);
+        macroStrip_->setVisible(macroStripVisible_);
+    }
+    hoverBar_.setTheme(th);
+    hoverBar_.setVisible(hoverBarVisible_);
+    if (browserOverlay_ != nullptr) {
+        browserOverlay_->setTheme(th);
+    }
+    if (settingsOverlay_ != nullptr) {
+        settingsOverlay_->setTheme(th);
+    }
+    if (sectionZoom_ != nullptr) {
+        sectionZoom_->setReducedMotion(reducedMotion_);
+        if (kbChanged) {
+            const int ph = activePanelLogicalHeight();
+            sectionZoom_->setPanelSize(static_cast<float>(dm12ui::PANEL_W), static_cast<float>(ph));
+            panelCanvas_->setBounds(0, 0, dm12ui::PANEL_W, ph);
         }
     }
+
+    if (updateWindowSize && (kbChanged || macroChanged || hoverChanged)) {
+        updateWindowGeometryForScale(uiScale_);
+    } else {
+        resized();
+    }
+    panelCanvas_->repaint();
+}
+
+void OpenAmDm12Editor::configureSectionZoom()
+{
+    if (sectionZoom_ == nullptr) {
+        return;
+    }
+    std::vector<szoom::Section> secs = {
+        {{104.0f,  40.0f, 132.0f, 200.0f}, {122.0f,  41.0f,  96.0f, 19.0f}}, // 0: ARP/SEQ
+        {{236.0f,  40.0f,  94.0f, 200.0f}, {254.0f,  41.0f,  58.0f, 19.0f}}, // 1: LFO 1
+        {{388.0f,  40.0f,  92.0f, 200.0f}, {406.0f,  41.0f,  58.0f, 19.0f}}, // 2: LFO 2
+        {{480.0f,  40.0f, 244.0f, 200.0f}, {554.0f,  41.0f,  96.0f, 19.0f}}, // 3: OSC 1 & 2
+        {{724.0f,  40.0f, 316.0f, 200.0f}, {728.0f,  42.0f, 164.0f, 18.0f}}, // 4: LCD / MOD
+        {{1040.0f, 40.0f,  48.0f, 200.0f}, {1041.0f, 41.0f,  46.0f, 19.0f}}, // 5: POLY
+        {{1088.0f, 40.0f, 174.0f, 200.0f}, {1146.0f, 41.0f,  58.0f, 19.0f}}, // 6: VCF
+        {{1262.0f, 40.0f,  48.0f, 200.0f}, {1263.0f, 41.0f,  46.0f, 19.0f}}, // 7: VCA
+        {{1310.0f, 40.0f,  48.0f, 200.0f}, {1311.0f, 41.0f,  46.0f, 19.0f}}, // 8: HPF
+        {{1358.0f, 40.0f, 200.0f, 200.0f}, {1410.0f, 41.0f,  96.0f, 19.0f}}, // 9: ENVELOPES
+    };
+    sectionZoom_->setSections(std::move(secs));
 }
 
 void OpenAmDm12Editor::buildControls()
@@ -170,7 +727,6 @@ void OpenAmDm12Editor::buildControls()
     addBtn(BtnAction::Compare,  843.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::Amber, "COMPARE");
     addBtn(BtnAction::Write,    876.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::Amber, "WRITE");
 
-    // 4-way D-pad framing Rotary Encoder at (944, 138)
     addBtn(BtnAction::BankUp,   944.0f,  92.0f, 24.0f, 18.0f, dm12ui::LedColor::White, "BANK/UP");
     addBtn(BtnAction::BankDown, 944.0f, 184.0f, 24.0f, 18.0f, dm12ui::LedColor::White, "", "BANK/DOWN");
     addBtn(BtnAction::MinusNo,  905.0f, 138.0f, 20.0f, 18.0f, dm12ui::LedColor::White, "-/NO");
@@ -211,20 +767,9 @@ void OpenAmDm12Editor::buildControls()
     addBtn(BtnAction::EnvMod,    1468.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::White, "MOD");
     addBtn(BtnAction::EnvCurves, 1528.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::Cyan,  "CURVES");
 
-    // 11. Lower-left performance octave buttons (flanking VOLUME and PORTAMENTO knobs)
+    // 11. Lower-left performance octave buttons
     addBtn(BtnAction::OctDown, 61.0f,  347.0f, 20.0f, 17.0f, dm12ui::LedColor::White, "", "OCT v");
     addBtn(BtnAction::OctUp,   217.0f, 347.0f, 20.0f, 17.0f, dm12ui::LedColor::White, "", "OCT ^");
-}
-
-float OpenAmDm12Editor::currentScale() const noexcept
-{
-    return static_cast<float>(getWidth()) / static_cast<float>(dm12ui::PANEL_W);
-}
-
-juce::Point<float> OpenAmDm12Editor::toLogical(juce::Point<float> viewPos) const noexcept
-{
-    const float inv = 1.0f / std::max(0.01f, currentScale());
-    return {viewPos.x * inv, viewPos.y * inv};
 }
 
 int OpenAmDm12Editor::resolveFaderParamOffset(const FaderControl &f) const noexcept
@@ -237,10 +782,25 @@ int OpenAmDm12Editor::resolveFaderParamOffset(const FaderControl &f) const noexc
     }
     if (f.specialKind >= 2 && f.specialKind <= 5) {
         const int base = dm12::P_ENV1_A + lcdState_.selectedEnv * 9;
-        const int seg = f.specialKind - 2; // 0=A,1=D,2=S,3=R
+        const int seg = f.specialKind - 2;
         return lcdState_.envCurvesMode ? (base + 5 + seg) : (base + seg);
     }
     return -1;
+}
+
+int OpenAmDm12Editor::paramOffsetForButton(BtnAction action) const noexcept
+{
+    switch (action) {
+        case BtnAction::ArpOnOff:  return dm12::P_ARP_ON;
+        case BtnAction::TapHold:   return dm12::P_ARP_HOLD;
+        case BtnAction::Osc1Saw:   return dm12::P_OSC1_SAW_EN;
+        case BtnAction::Osc1Pulse: return dm12::P_OSC1_PULSE_EN;
+        case BtnAction::OscSync:   return dm12::P_OSC_SYNC_EN;
+        case BtnAction::Vcf2Pole:  return dm12::P_VCF_2POLE;
+        case BtnAction::VcfInvert: return dm12::P_VCF_ENV_POL;
+        case BtnAction::HpfBoost:  return dm12::P_BASS_BOOST;
+        default:                   return -1;
+    }
 }
 
 float OpenAmDm12Editor::getFaderNormValue(const FaderControl &f) const noexcept
@@ -257,23 +817,22 @@ float OpenAmDm12Editor::getFaderNormValue(const FaderControl &f) const noexcept
     return std::clamp(static_cast<float>(v - m.minVal) / static_cast<float>(span), 0.0f, 1.0f);
 }
 
-void OpenAmDm12Editor::setFaderNormValue(const FaderControl &f, float norm01)
+void OpenAmDm12Editor::setFaderNormValue(const FaderControl &f, float norm01, bool duringGesture)
 {
     const float c = std::clamp(norm01, 0.0f, 1.0f);
-    if (f.specialKind == 1) {
-        dm12ui::setSelectedLcdItemNorm(processor_, lcdState_, c);
-        return;
-    }
     const int off = resolveFaderParamOffset(f);
     if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
         return;
     }
     const auto &m = dm12::paramMeta(off);
     const int v = static_cast<int>(std::lround(static_cast<float>(m.minVal) + c * static_cast<float>(m.maxVal - m.minVal)));
-    if (m.isSignedInt8) {
-        processor_.setRawParamFromUi(off, static_cast<uint8_t>(static_cast<int8_t>(std::clamp(v, m.minVal, m.maxVal))));
+    const uint8_t rawByte = m.isSignedInt8
+        ? static_cast<uint8_t>(static_cast<int8_t>(std::clamp(v, m.minVal, m.maxVal)))
+        : static_cast<uint8_t>(std::clamp(v, m.minVal, m.maxVal));
+    if (duringGesture) {
+        processor_.setParamDuringGesture(off, rawByte);
     } else {
-        processor_.setRawParamFromUi(off, static_cast<uint8_t>(std::clamp(v, m.minVal, m.maxVal)));
+        processor_.setRawParamFromUi(off, rawByte);
     }
 }
 
@@ -299,7 +858,7 @@ bool OpenAmDm12Editor::isButtonLit(const ButtonControl &b) const noexcept
         case BtnAction::BankUp:
         case BtnAction::BankDown:
         case BtnAction::MinusNo:
-        case BtnAction::PlusYes:   return true; // Hardware white backlit navigation D-pad
+        case BtnAction::PlusYes:   return true;
         case BtnAction::Mod:       return lcdState_.page == dm12ui::LcdPage::ModMatrix;
         case BtnAction::PolyEdit:  return lcdState_.page == dm12ui::LcdPage::PolyEdit;
         case BtnAction::Vcf2Pole:  return processor_.getRawParam(dm12::P_VCF_2POLE) != 0;
@@ -336,8 +895,7 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
             toggleRaw(dm12::P_ARP_ON);
             break;
         case BtnAction::TapHold:
-            processor_.uiTapTempo();
-            toggleRaw(dm12::P_ARP_HOLD);
+            // Handled via dedicated short-click (Tap) vs Shift/Right/Long-press (Hold) logic
             break;
         case BtnAction::ArpEdit:
             if (lcdState_.page == dm12ui::LcdPage::ArpEdit) lcdState_.setPage(dm12ui::LcdPage::CtrlSeq);
@@ -366,7 +924,7 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
             break;
         case BtnAction::Prog:
             if (lcdState_.page == dm12ui::LcdPage::Prog) {
-                setPresetBrowserVisible(!browserVisible_);
+                setPresetBrowserVisible(!isPresetBrowserVisible());
             } else {
                 lcdState_.setPage(dm12ui::LcdPage::Prog);
             }
@@ -392,6 +950,7 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
                                   : (lcdState_.page == dm12ui::LcdPage::CtrlSeq ? 32
                                      : static_cast<int>(lcdState_.getMenuItemsForCurrentPage().size()));
                 if (maxRows > 0) {
+                    lcdState_.ctrlSeqHeaderFocus = -1;
                     lcdState_.selectedRow = (lcdState_.selectedRow - 1 + maxRows) % maxRows;
                 }
             }
@@ -404,6 +963,7 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
                                   : (lcdState_.page == dm12ui::LcdPage::CtrlSeq ? 32
                                      : static_cast<int>(lcdState_.getMenuItemsForCurrentPage().size()));
                 if (maxRows > 0) {
+                    lcdState_.ctrlSeqHeaderFocus = -1;
                     lcdState_.selectedRow = (lcdState_.selectedRow + 1) % maxRows;
                 }
             }
@@ -445,15 +1005,27 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
             toggleRaw(dm12::P_BASS_BOOST);
             break;
         case BtnAction::EnvVca:
-            lcdState_.selectedEnv = 0;
+            if (lcdState_.selectedEnv == 0) {
+                lcdState_.setPage(lcdState_.page == dm12ui::LcdPage::EnvEdit ? dm12ui::LcdPage::Prog : dm12ui::LcdPage::EnvEdit);
+            } else {
+                lcdState_.selectedEnv = 0;
+            }
             lcdState_.showBanner("ENVELOPES: VCA ENV");
             break;
         case BtnAction::EnvVcf:
-            lcdState_.selectedEnv = 1;
+            if (lcdState_.selectedEnv == 1) {
+                lcdState_.setPage(lcdState_.page == dm12ui::LcdPage::EnvEdit ? dm12ui::LcdPage::Prog : dm12ui::LcdPage::EnvEdit);
+            } else {
+                lcdState_.selectedEnv = 1;
+            }
             lcdState_.showBanner("ENVELOPES: VCF ENV");
             break;
         case BtnAction::EnvMod:
-            lcdState_.selectedEnv = 2;
+            if (lcdState_.selectedEnv == 2) {
+                lcdState_.setPage(lcdState_.page == dm12ui::LcdPage::EnvEdit ? dm12ui::LcdPage::Prog : dm12ui::LcdPage::EnvEdit);
+            } else {
+                lcdState_.selectedEnv = 2;
+            }
             lcdState_.showBanner("ENVELOPES: MOD ENV");
             break;
         case BtnAction::EnvCurves:
@@ -469,7 +1041,7 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
             lcdState_.showBanner("OCTAVE: " + juce::String(processor_.getOctaveShift()));
             break;
     }
-    repaint();
+    panelCanvas_->repaint();
 }
 
 void OpenAmDm12Editor::handleGlobalOrWriteAction(int actionId)
@@ -506,10 +1078,10 @@ void OpenAmDm12Editor::handleGlobalOrWriteAction(int actionId)
             break;
         }
         case 11:
-            launchExportFileChooser(false);
+            launchExportFileChooser(false, false);
             break;
         case 12:
-            launchExportFileChooser(true);
+            launchExportFileChooser(true, false);
             break;
         case 13:
             processor_.loadInitPatch();
@@ -525,55 +1097,350 @@ void OpenAmDm12Editor::handleGlobalOrWriteAction(int actionId)
         default:
             break;
     }
-    repaint();
+    panelCanvas_->repaint();
+}
+
+void OpenAmDm12Editor::showParamContextMenu(const juce::String &paramId, juce::Point<int> screenPos)
+{
+    if (paramId.isEmpty()) {
+        return;
+    }
+    processor_.midiCc().showMenu(paramId, *this, juce::Rectangle<int>(screenPos.x, screenPos.y, 1, 1));
+}
+
+void OpenAmDm12Editor::showSectionContextMenu(int sectionIdx, juce::Point<int> screenPos)
+{
+    Dm12SectionKind secKind = Dm12SectionKind::FullPatch;
+    Dm12RandomizeScope randScope = Dm12RandomizeScope::Full;
+    juce::String secTitle = "Patch";
+
+    switch (sectionIdx) {
+        case 0: secKind = Dm12SectionKind::Arp;       randScope = Dm12RandomizeScope::Arp;       secTitle = "Arpeggiator"; break;
+        case 1: secKind = Dm12SectionKind::Lfo1;      randScope = Dm12RandomizeScope::EnvsLfos;  secTitle = "LFO 1"; break;
+        case 2: secKind = Dm12SectionKind::Lfo2;      randScope = Dm12RandomizeScope::EnvsLfos;  secTitle = "LFO 2"; break;
+        case 3: secKind = Dm12SectionKind::Osc12;     randScope = Dm12RandomizeScope::OscFilter; secTitle = "OSC 1 & 2"; break;
+        case 4: secKind = Dm12SectionKind::ModMatrix; randScope = Dm12RandomizeScope::ModMatrix; secTitle = "Mod Matrix"; break;
+        case 5: secKind = Dm12SectionKind::VcaPoly;   randScope = Dm12RandomizeScope::Full;      secTitle = "VCA & Poly"; break;
+        case 6: secKind = Dm12SectionKind::VcfHpf;    randScope = Dm12RandomizeScope::OscFilter; secTitle = "VCF & HPF"; break;
+        case 7: secKind = Dm12SectionKind::VcaPoly;   randScope = Dm12RandomizeScope::Full;      secTitle = "VCA & Poly"; break;
+        case 8: secKind = Dm12SectionKind::VcfHpf;    randScope = Dm12RandomizeScope::OscFilter; secTitle = "VCF & HPF"; break;
+        case 9:
+            secKind = (lcdState_.selectedEnv == 0) ? Dm12SectionKind::Env1
+                    : (lcdState_.selectedEnv == 1 ? Dm12SectionKind::Env2 : Dm12SectionKind::Env3);
+            randScope = Dm12RandomizeScope::EnvsLfos;
+            secTitle = (lcdState_.selectedEnv == 0) ? "VCA Env" : (lcdState_.selectedEnv == 1 ? "VCF Env" : "MOD Env");
+            break;
+        default: break;
+    }
+
+    juce::PopupMenu m;
+    m.addSectionHeader(secTitle + " Utilities");
+    m.addItem(1, "Copy " + secTitle);
+    m.addItem(2, "Paste " + secTitle, processor_.canPasteSection(secKind));
+    m.addItem(3, "Reset " + secTitle);
+    if (sectionIdx == 0) {
+        m.addSeparator();
+        m.addItem(4, "Copy 32-Step Ctrl Seq");
+        m.addItem(5, "Paste 32-Step Ctrl Seq", processor_.canPasteSection(Dm12SectionKind::CtrlSeq));
+        m.addItem(6, "Reset 32-Step Ctrl Seq");
+    }
+    if (sectionIdx == 4) {
+        m.addSeparator();
+        const int slot = std::clamp(lcdState_.selectedRow, 0, dm12::NUM_MOD_SLOTS - 1);
+        m.addItem(7, "Copy Mod Slot " + juce::String(slot + 1));
+        m.addItem(8, "Paste Mod Slot " + juce::String(slot + 1), processor_.canPasteSection(Dm12SectionKind::ModSlot));
+    }
+
+    m.addSeparator();
+    juce::PopupMenu randSub;
+    randSub.addItem(20, "Randomize This Section (" + secTitle + ")");
+    randSub.addItem(21, "Randomize Full Patch");
+    randSub.addItem(22, "Randomize OSC + Filter");
+    randSub.addItem(23, "Randomize Envs + LFOs");
+    randSub.addItem(24, "Randomize Mod Matrix");
+    randSub.addItem(25, "Randomize Ctrl Sequencer");
+    randSub.addItem(26, "Randomize Arpeggiator");
+    m.addSubMenu("Randomize", randSub);
+
+    juce::PopupMenu mutSub;
+    mutSub.addItem(30, "Mutate Subtle (+/-8%)");
+    mutSub.addItem(31, "Mutate Medium (+/-20%)");
+    mutSub.addItem(32, "Mutate Wild (+/-40%)");
+    m.addSubMenu("Mutate", mutSub);
+
+    m.addSeparator();
+    m.addItem(40, "Copy SysEx FX Block (Bytes 165..222)");
+    m.addItem(41, "Paste SysEx FX Block (Bytes 165..222)", processor_.canPasteSection(Dm12SectionKind::FxBlock));
+    m.addSeparator();
+    m.addItem(50, "Copy Full Patch (.syx Clipboard)");
+    m.addItem(51, "Paste Full Patch (.syx Clipboard)");
+    m.addItem(52, "Revert to Stored Patch", processor_.isProgramModified());
+    m.addItem(53, "Init Patch");
+
+    juce::Component::SafePointer<OpenAmDm12Editor> safeThis(this);
+    const int modSlot = std::clamp(lcdState_.selectedRow, 0, dm12::NUM_MOD_SLOTS - 1);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screenPos.x, screenPos.y, 1, 1}),
+                    [safeThis, secKind, randScope, secTitle, modSlot](int choice) {
+        if (safeThis == nullptr || choice == 0) {
+            return;
+        }
+        auto &ed = *safeThis;
+        auto &p = ed.processor_;
+        switch (choice) {
+            case 1: p.copySection(secKind); ed.lcdState_.showBanner("COPIED " + secTitle.toUpperCase()); break;
+            case 2: if (p.pasteSection(secKind)) ed.lcdState_.showBanner("PASTED " + secTitle.toUpperCase()); break;
+            case 3: p.resetSection(secKind); ed.lcdState_.showBanner("RESET " + secTitle.toUpperCase()); break;
+            case 4: p.copySection(Dm12SectionKind::CtrlSeq); ed.lcdState_.showBanner("COPIED CTRL SEQ"); break;
+            case 5: if (p.pasteSection(Dm12SectionKind::CtrlSeq)) ed.lcdState_.showBanner("PASTED CTRL SEQ"); break;
+            case 6: p.resetSection(Dm12SectionKind::CtrlSeq); ed.lcdState_.showBanner("RESET CTRL SEQ"); break;
+            case 7: p.copySection(Dm12SectionKind::ModSlot, modSlot); ed.lcdState_.showBanner("COPIED MOD SLOT"); break;
+            case 8: if (p.pasteSection(Dm12SectionKind::ModSlot, modSlot)) ed.lcdState_.showBanner("PASTED MOD SLOT"); break;
+            case 20: p.randomizeSection(randScope); ed.lcdState_.showBanner("RANDOMIZED " + secTitle.toUpperCase()); break;
+            case 21: p.randomizeSection(Dm12RandomizeScope::Full); ed.lcdState_.showBanner("RANDOMIZED FULL PATCH"); break;
+            case 22: p.randomizeSection(Dm12RandomizeScope::OscFilter); ed.lcdState_.showBanner("RANDOMIZED OSC + VCF"); break;
+            case 23: p.randomizeSection(Dm12RandomizeScope::EnvsLfos); ed.lcdState_.showBanner("RANDOMIZED ENVS + LFOS"); break;
+            case 24: p.randomizeSection(Dm12RandomizeScope::ModMatrix); ed.lcdState_.showBanner("RANDOMIZED MOD MATRIX"); break;
+            case 25: p.randomizeSection(Dm12RandomizeScope::CtrlSeq); ed.lcdState_.showBanner("RANDOMIZED CTRL SEQ"); break;
+            case 26: p.randomizeSection(Dm12RandomizeScope::Arp); ed.lcdState_.showBanner("RANDOMIZED ARP"); break;
+            case 30: p.mutateCurrentPatch(0.08f); ed.lcdState_.showBanner("MUTATED +/-8%"); break;
+            case 31: p.mutateCurrentPatch(0.20f); ed.lcdState_.showBanner("MUTATED +/-20%"); break;
+            case 32: p.mutateCurrentPatch(0.40f); ed.lcdState_.showBanner("MUTATED +/-40%"); break;
+            case 40: p.copySection(Dm12SectionKind::FxBlock); ed.lcdState_.showBanner("COPIED SYX FX BLOCK"); break;
+            case 41: if (p.pasteSection(Dm12SectionKind::FxBlock)) ed.lcdState_.showBanner("PASTED SYX FX BLOCK"); break;
+            case 50: p.copyPatchToClipboard(); ed.lcdState_.showBanner("COPIED PATCH (.SYX)"); break;
+            case 51: ed.lcdState_.showBanner(p.pastePatchFromClipboard() ? "PASTED PATCH (.SYX)" : "CLIPBOARD NOT .SYX"); break;
+            case 52: p.revertCurrentPatch(); ed.lcdState_.showBanner("REVERTED TO STORED"); break;
+            case 53: p.loadInitPatch(); ed.lcdState_.showBanner("LOADED INIT PATCH"); break;
+            default: break;
+        }
+        ed.panelCanvas_->repaint();
+    });
+}
+
+void OpenAmDm12Editor::openPatchBrowserOverlay()
+{
+    if (settingsOverlay_ != nullptr) {
+        settingsOverlay_->setVisible(false);
+    }
+    if (browserOverlay_ == nullptr) {
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord &rec) {
+            processor_.selectPatchByUri(rec.uri);
+            panelCanvas_->repaint();
+        };
+        cb.onAutoAudition = [this]() { processor_.triggerAutoAudition(true); };
+        cb.onStopAudition = [this]() { processor_.triggerAutoAudition(false); };
+        cb.onSavePatch = [this](const juce::String &name, const juce::String &cat) {
+            juce::String msg;
+            processor_.writeCurrentProgram(name, OpenAmDm12Processor::categoryFromName(cat), msg, false);
+            lcdState_.showBanner(msg);
+            if (browserOverlay_ != nullptr) browserOverlay_->reload();
+        };
+        cb.onSavePatchAs = [this](const juce::String &name, const juce::String &cat) {
+            juce::String msg;
+            processor_.writeCurrentProgram(name, OpenAmDm12Processor::categoryFromName(cat), msg, true);
+            lcdState_.showBanner(msg);
+            if (browserOverlay_ != nullptr) browserOverlay_->reload();
+        };
+        cb.onRevertPatch = [this]() {
+            processor_.revertCurrentPatch();
+            lcdState_.showBanner("REVERTED PATCH");
+            panelCanvas_->repaint();
+        };
+        cb.onInitPatch = [this]() {
+            processor_.loadInitPatch();
+            lcdState_.showBanner("INIT PATCH");
+            panelCanvas_->repaint();
+        };
+        cb.onMutatePatch = [this](float amt) {
+            if (amt >= 0.99f) {
+                processor_.randomizeSection(Dm12RandomizeScope::Full);
+                lcdState_.showBanner("RANDOMIZED PATCH");
+            } else {
+                processor_.mutateCurrentPatch(amt);
+                lcdState_.showBanner("MUTATED " + juce::String(static_cast<int>(std::lround(amt * 100.0f))) + "%");
+            }
+            panelCanvas_->repaint();
+        };
+        cb.onCopyPatch = [this]() {
+            processor_.copyPatchToClipboard();
+            lcdState_.showBanner("PATCH COPIED");
+        };
+        cb.onPastePatch = [this]() {
+            lcdState_.showBanner(processor_.pastePatchFromClipboard() ? "PATCH PASTED" : "CLIPBOARD NOT .SYX");
+            panelCanvas_->repaint();
+        };
+        cb.onImportFiles = [this]() { launchImportFileChooser(); };
+        cb.onExportSyx = [this]() { launchExportFileChooser(false, false); };
+        cb.onExportZip = [this]() { launchExportFileChooser(true, true); };
+        cb.onCreateUserBank = [this](const juce::String &bankName) {
+            juce::String msg;
+            processor_.createUserBank(bankName, msg);
+            lcdState_.showBanner(msg);
+            if (browserOverlay_ != nullptr) browserOverlay_->reload();
+        };
+        cb.onRenameUserBank = [this](const juce::String &bankId, const juce::String &newName) {
+            juce::String msg;
+            processor_.renameUserBank(bankId, newName, msg);
+            lcdState_.showBanner(msg);
+            if (browserOverlay_ != nullptr) browserOverlay_->reload();
+        };
+        cb.onDeleteUserBank = [this](const juce::String &bankId) {
+            juce::String msg;
+            processor_.deleteUserBank(bankId, msg);
+            lcdState_.showBanner(msg);
+            if (browserOverlay_ != nullptr) browserOverlay_->reload();
+        };
+        cb.onClose = [this]() {
+            processor_.triggerAutoAudition(false);
+            panelCanvas_->repaint();
+        };
+
+        browserOverlay_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchBankManager(), std::move(cb));
+        addChildComponent(*browserOverlay_);
+    }
+
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, dm12BrandAccent(uiTheme_));
+    browserOverlay_->setTheme(th);
+    browserOverlay_->setCurrentPatchUri(processor_.currentPatchUri(), processor_.isProgramModified());
+    browserOverlay_->reload();
+    browserOverlay_->setBounds(getLocalBounds().withTrimmedTop(suite::SuiteToolbar::kBarHeight));
+    browserOverlay_->setVisible(true);
+    browserOverlay_->toFront(true);
+}
+
+void OpenAmDm12Editor::openSettingsOverlay()
+{
+    if (browserOverlay_ != nullptr) {
+        processor_.triggerAutoAudition(false);
+        browserOverlay_->setVisible(false);
+    }
+    if (settingsOverlay_ == nullptr) {
+        suite::ExtendedSettingsDialog::Callbacks cb;
+        cb.onSettingsChanged = [this](const suite::ExtendedSettings &s) {
+            processor_.applyExtendedSettings(s);
+            applyUiSettings(s, true);
+        };
+        cb.onSaveDefaults = [this]() {
+            const bool ok = processor_.saveDefaultPreferences();
+            lcdState_.showBanner(ok ? "SAVED DEFAULT PREFERENCES" : "SAVE PREFS FAILED");
+        };
+        cb.onLoadScala = [this](const juce::File &f) {
+            lcdState_.showBanner(processor_.loadScalaFile(f) ? "LOADED SCALA .SCL" : "INVALID .SCL FILE");
+        };
+        cb.onLoadKbm = [this](const juce::File &f) {
+            lcdState_.showBanner(processor_.loadKbmFile(f) ? "LOADED SCALA .KBM" : "INVALID .KBM FILE");
+        };
+        cb.onLoadTun = [this](const juce::File &f) {
+            lcdState_.showBanner(processor_.loadTunFile(f) ? "LOADED ANAMARK .TUN" : "INVALID .TUN FILE");
+        };
+        cb.onResetTuning = [this]() {
+            processor_.resetMicrotuning();
+            lcdState_.showBanner("RESET TO 12-TET");
+        };
+        cb.onSaveCcProfile = [this](const juce::File &f) {
+            const bool ok = processor_.midiCc().saveProfile(f);
+            lcdState_.showBanner(ok ? "SAVED CC PROFILE" : "SAVE CC PROFILE FAILED");
+        };
+        cb.onLoadCcProfile = [this](const juce::File &f) {
+            const bool ok = processor_.midiCc().loadProfile(f);
+            lcdState_.showBanner(ok ? "LOADED CC PROFILE" : "INVALID CC PROFILE");
+            if (settingsOverlay_ != nullptr) settingsOverlay_->refreshLiveStatus();
+        };
+        cb.onApplyBuiltinProfile = [this](const juce::String &key) {
+            processor_.applyBuiltinCcProfile(key);
+            lcdState_.showBanner("APPLIED CC PROFILE: " + key.toUpperCase());
+            if (settingsOverlay_ != nullptr) settingsOverlay_->refreshLiveStatus();
+        };
+        cb.onZoomPresetSelected = [this](float sc) { applyZoomScalePreset(sc); };
+        cb.onOpenUserBanksFolder = [this]() {
+            processor_.getUserBanksFolder().createDirectory();
+            processor_.getUserBanksFolder().revealToUser();
+        };
+        cb.onRescanUserBanks = [this]() {
+            processor_.rescanUserBanks();
+            if (browserOverlay_ != nullptr) browserOverlay_->reload();
+            lcdState_.showBanner("RESCANNED USER BANKS");
+        };
+        cb.getLivePdcSamples = [this]() { return processor_.currentReportedLatencySamples(); };
+        cb.onClose = [this]() { panelCanvas_->repaint(); };
+
+        settingsOverlay_ = std::make_unique<suite::ExtendedSettingsDialog>(
+            processor_.getExtendedSettings(),
+            &processor_.midiCc(),
+            &processor_.mtsClient(),
+            processor_.getSynthParamChoices(),
+            std::move(cb),
+            "OpenAM-DM12");
+        addChildComponent(*settingsOverlay_);
+    }
+
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, dm12BrandAccent(uiTheme_));
+    settingsOverlay_->setTheme(th);
+    settingsOverlay_->refreshLiveStatus();
+    settingsOverlay_->setBounds(getLocalBounds().withTrimmedTop(suite::SuiteToolbar::kBarHeight));
+    settingsOverlay_->setVisible(true);
+    settingsOverlay_->toFront(true);
 }
 
 void OpenAmDm12Editor::launchImportFileChooser()
 {
     activeChooser_ = std::make_unique<juce::FileChooser>(
-        "Import DeepMind 12 .syx Bank or .zip Archive",
+        "Import DeepMind 12 .syx Bank, .zip Archive, or Microtuning (.scl/.kbm/.tun)",
         processor_.getUserBanksFolder(),
-        "*.syx;*.zip");
+        "*.syx;*.zip;*.scl;*.kbm;*.tun");
     const int flags = juce::FileBrowserComponent::openMode
                     | juce::FileBrowserComponent::canSelectFiles
                     | juce::FileBrowserComponent::canSelectMultipleItems;
-    activeChooser_->launchAsync(flags, [this](const juce::FileChooser &fc) {
+    juce::Component::SafePointer<OpenAmDm12Editor> safeThis(this);
+    activeChooser_->launchAsync(flags, [safeThis](const juce::FileChooser &fc) {
+        if (safeThis == nullptr) {
+            return;
+        }
         juce::StringArray paths;
         for (const auto &f : fc.getResults()) {
             paths.add(f.getFullPathName());
         }
-        if (!paths.isEmpty()) {
-            juce::String msg;
-            processor_.importSyxOrZipFiles(paths, msg);
-            browserBankIdx_ = processor_.getCurrentBankIndex();
-            browserScrollRow_ = 0;
-            lcdState_.showBanner(msg, 3.0);
-            repaint();
+        if (paths.isEmpty()) {
+            return;
         }
+        safeThis->filesDropped(paths, 0, 0);
     });
 }
 
-void OpenAmDm12Editor::launchExportFileChooser(bool fullBank)
+void OpenAmDm12Editor::launchExportFileChooser(bool fullBank, bool asZip)
 {
     const auto prog = processor_.getCurrentProgramCopy();
+    const juce::String ext = asZip ? ".zip" : ".syx";
     const juce::String defaultName = fullBank
-        ? (processor_.getBankName(processor_.getCurrentBankIndex()) + ".syx")
+        ? (processor_.getBankName(processor_.getCurrentBankIndex()) + ext)
         : (juce::String(prog.name()).replaceCharacters("/\\:*?\"<>|", "_________") + ".syx");
 
     activeChooser_ = std::make_unique<juce::FileChooser>(
-        fullBank ? "Export DeepMind 12 Bank (.syx)" : "Export DeepMind 12 Patch (.syx)",
+        asZip ? "Export DeepMind 12 Bank (.zip)"
+              : (fullBank ? "Export DeepMind 12 Bank (.syx)" : "Export DeepMind 12 Patch (.syx)"),
         processor_.getUserBanksFolder().getChildFile(defaultName),
-        "*.syx");
+        "*" + ext);
     const int flags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting;
-    activeChooser_->launchAsync(flags, [this, fullBank](const juce::FileChooser &fc) {
-        const auto dest = fc.getResult();
-        if (dest != juce::File()) {
-            juce::String msg;
-            if (fullBank) processor_.exportCurrentBankSyx(dest, msg);
-            else processor_.exportCurrentProgramSyx(dest, msg);
-            lcdState_.showBanner(msg, 3.0);
-            repaint();
+    juce::Component::SafePointer<OpenAmDm12Editor> safeThis(this);
+    activeChooser_->launchAsync(flags, [safeThis, fullBank, asZip](const juce::FileChooser &fc) {
+        if (safeThis == nullptr) {
+            return;
         }
+        const auto dest = fc.getResult();
+        if (dest == juce::File()) {
+            return;
+        }
+        juce::String msg;
+        if (asZip) {
+            safeThis->processor_.exportCurrentBankZip(dest, msg);
+        } else if (fullBank) {
+            safeThis->processor_.exportCurrentBankSyx(dest, msg);
+        } else {
+            safeThis->processor_.exportCurrentProgramSyx(dest, msg);
+        }
+        safeThis->lcdState_.showBanner(msg, 3.0);
+        safeThis->panelCanvas_->repaint();
     });
 }
 
@@ -588,32 +1455,34 @@ void OpenAmDm12Editor::drawLfoWaveformMatrix(juce::Graphics &g)
                                   (shape1 == i || shape2 == i) ? juce::Colour(0xFFEAF0F7) : juce::Colour(0xFF9EA6B2));
         dm12ui::drawSmallAmberLed(g, {379.0f, cy}, 3.1f, (shape2 == i) ? 1.0f : 0.0f);
     }
+    if (ccBadgesEnabled_) {
+        const int cc1 = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_LFO1_SHAPE));
+        const int cc2 = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_LFO2_SHAPE));
+        if (cc1 >= 0) dm12ui::drawCcBadge(g, {330.0f, 84.0f, 28.0f, 14.0f}, cc1);
+        if (cc2 >= 0) dm12ui::drawCcBadge(g, {360.0f, 84.0f, 28.0f, 14.0f}, cc2);
+    }
 }
 
 void OpenAmDm12Editor::drawVoiceAndOctaveLeds(juce::Graphics &g, const dm12::Telemetry &telem)
 {
-    // Octave 5 amber LEDs (-2, -1, 0, +1, +2)
     const int oct = processor_.getOctaveShift();
     for (int i = 0; i < 5; ++i) {
         const float lx = 104.0f + static_cast<float>(i) * 23.0f;
         dm12ui::drawSmallAmberLed(g, {lx, 260.0f}, 3.2f, ((i - 2) == oct) ? 1.0f : 0.0f);
     }
 
-    // 12 Hardware-style Voice LEDs showing activity across all 36 voices with 3-tier intensity!
-    // Tier 0 (voices 0..11): warm amber; Tier 1 (12..23): bright gold; Tier 2 (24..35): incandescent peak!
     for (int led = 0; led < 12; ++led) {
         const float lx = 1266.0f + static_cast<float>(led) * 21.0f;
         const float lvl0 = telem.voiceLevels[static_cast<size_t>(led)];
         const float lvl1 = telem.voiceLevels[static_cast<size_t>(led + 12)];
         const float lvl2 = telem.voiceLevels[static_cast<size_t>(led + 24)];
-        float intensity = std::max({lvl0, lvl1, lvl2});
+        const float intensity = std::max({lvl0, lvl1, lvl2});
         int tier = 0;
         if (lvl2 > 0.05f) tier = 2;
         else if (lvl1 > 0.05f) tier = 1;
         dm12ui::drawSmallAmberLed(g, {lx, 260.0f}, 3.2f, intensity, tier);
     }
 
-    // Crisp 36-Voice counter pill at bottom-right chassis lip
     const auto pill = juce::Rectangle<float>(1512.0f, 250.0f, 42.0f, 16.0f);
     g.setColour(juce::Colour(0xFF101317));
     g.fillRoundedRectangle(pill, 3.0f);
@@ -625,11 +1494,33 @@ void OpenAmDm12Editor::drawVoiceAndOctaveLeds(juce::Graphics &g, const dm12::Tel
     g.drawText(juce::String::formatted("%02d/36", telem.activeVoiceCount), pill, juce::Justification::centred);
 }
 
+void OpenAmDm12Editor::drawCompactPerformanceStrip(juce::Graphics &g, const dm12::Telemetry &telem)
+{
+    dm12ui::drawPerformanceKnob(g, compactVolCenter(), kCompactKnobRadius, processor_.getMasterVolume(), hoveredVol_, "");
+    dm12ui::drawPerformanceKnob(g, compactPortaCenter(), kCompactKnobRadius,
+                                static_cast<float>(processor_.getRawParam(dm12::P_PORTA_TIME)) / 255.0f,
+                                hoveredPorta_, "");
+    g.setFont(dm12ui::Fonts::instance().makeCond(9.0f));
+    g.setColour(juce::Colour(0xFFCDD4DC));
+    g.drawText("VOL",   juce::Rectangle<float>(96.0f, 300.0f, 30.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText("PORTA", juce::Rectangle<float>(172.0f, 300.0f, 30.0f, 14.0f), juce::Justification::centredLeft);
+
+    dm12ui::drawBacklitButton(g, compactOctDownRect(), dm12ui::LedColor::White,
+                              processor_.getOctaveShift() < 0, false, false, "OCT-");
+    dm12ui::drawBacklitButton(g, compactOctUpRect(), dm12ui::LedColor::White,
+                              processor_.getOctaveShift() > 0, false, false, "OCT+");
+
+    const float pitchVis = (dragTarget_ == DragTarget::PitchWheel) ? uiPitchWheelPos_ : telem.pitchWheel;
+    const float modVis = (dragTarget_ == DragTarget::ModWheel) ? uiModWheelPos_ : telem.modWheel;
+    dm12ui::drawCompactWheelBar(g, compactPitchRect(), pitchVis, true, hoveredPitch_, "PITCH");
+    dm12ui::drawCompactWheelBar(g, compactModRect(), modVis * 2.0f - 1.0f, false, hoveredMod_, "MOD");
+}
+
 void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12::Telemetry &telem)
 {
     const auto &fonts = dm12ui::Fonts::instance();
 
-    // 1. All 26 Hardware Faders + crisp silkscreen labels above
+    // 1. All 26 Hardware Faders
     for (int i = 0; i < static_cast<int>(faders_.size()); ++i) {
         const auto &f = faders_[static_cast<size_t>(i)];
         const float cx = f.trackRect.getCentreX();
@@ -649,23 +1540,29 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
 
         dm12ui::drawHardwareFader(g, f.trackRect, getFaderNormValue(f), f.bipolarScale,
                                   isHover, isActive, f.showLeftNums, f.showRightNums, f.compactTicks);
+
+        if (ccBadgesEnabled_) {
+            const int off = resolveFaderParamOffset(f);
+            if (off >= 0 && off < dm12::RAW_PROGRAM_SIZE) {
+                const int cc = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(off));
+                if (cc >= 0) {
+                    dm12ui::drawCcBadge(g, f.trackRect, cc);
+                }
+            }
+        }
     }
 
-    // Envelope right-side curve glyphs
     dm12ui::drawEnvCurveGlyphs(g, {1532.0f, 94.0f, 18.0f, 96.0f}, lcdState_.envCurvesMode);
-
-    // 2. Dual 7-LED LFO waveform column
     drawLfoWaveformMatrix(g);
-
-    // 3. Center monochrome graphic LCD
-    dm12ui::drawGraphicLcd(g, lcdBezelLogicalRect(), processor_, lcdState_, telem);
-
-    // 4. Machined metallic Rotary Encoder Dial
+    dm12ui::drawGraphicLcd(g, lcdBezelLogicalRect(), processor_, lcdState_, telem, reducedMotion_);
     dm12ui::drawRotaryDial(g, rotaryCenter_, rotaryRadius_, rotaryAngle_, hoveredRotary_);
 
-    // 5. All backlit silicone buttons + silkscreen labels
+    // 5. Hardware Backlit Buttons (skip lower-deck OctDown/OctUp when collapsed)
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
         const auto &b = buttons_[static_cast<size_t>(i)];
+        if (!keyboardVisible_ && (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp)) {
+            continue;
+        }
         const float cx = b.rect.getCentreX();
         if (b.oscGlyph != 0) {
             dm12ui::drawOscWaveGlyph(g, {cx - 9.0f, b.rect.getY() - 13.0f, 18.0f, 9.0f},
@@ -686,344 +1583,273 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
                                   pressedButton_ == i, hoveredButton_ == i);
     }
 
-    // 6. Octave & 36-Voice Activity LED Strip
     drawVoiceAndOctaveLeds(g, telem);
 
-    // 7. Lower-left Performance Bay: VOLUME & PORTAMENTO knobs + PITCH & MOD glowing wheels
+    if (!keyboardVisible_) {
+        drawCompactPerformanceStrip(g, telem);
+        return;
+    }
+
+    // Full Expanded Mode: Lower-left Performance Bay + 49-key keybed
     dm12ui::drawPerformanceKnob(g, volKnobCenter_, perfKnobRadius_, processor_.getMasterVolume(), hoveredVol_, "VOLUME");
     dm12ui::drawPerformanceKnob(g, portaKnobCenter_, perfKnobRadius_,
                                 static_cast<float>(processor_.getRawParam(dm12::P_PORTA_TIME)) / 255.0f,
                                 hoveredPorta_, "PORTAMENTO");
+    if (ccBadgesEnabled_) {
+        const int volCc = processor_.midiCc().assignment(OpenAmDm12Processor::kMasterVolId);
+        const int porCc = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_PORTA_TIME));
+        if (volCc >= 0) dm12ui::drawCcBadge(g, {volKnobCenter_.x - 16.0f, volKnobCenter_.y - 24.0f, 36.0f, 16.0f}, volCc);
+        if (porCc >= 0) dm12ui::drawCcBadge(g, {portaKnobCenter_.x - 16.0f, portaKnobCenter_.y - 24.0f, 36.0f, 16.0f}, porCc);
+    }
 
+    // Mod wheel reflects external CC 1 bidirectionally (no sticky std::max!)
     const float pitchVis = (dragTarget_ == DragTarget::PitchWheel) ? uiPitchWheelPos_ : telem.pitchWheel;
-    const float modVis = (dragTarget_ == DragTarget::ModWheel) ? uiModWheelPos_ : std::max(uiModWheelPos_, telem.modWheel);
+    const float modVis = (dragTarget_ == DragTarget::ModWheel) ? uiModWheelPos_ : telem.modWheel;
     dm12ui::drawModPitchWheel(g, pitchWheelLogicalRect(), pitchVis, true, hoveredPitch_);
     dm12ui::drawModPitchWheel(g, modWheelLogicalRect(), modVis * 2.0f - 1.0f, false, hoveredMod_);
 
-    // 8. Full 49-key semi-weighted keyboard (C2..C6)
+    // 49-key keybed highlight in unified raw MIDI coordinate space (consistent when octaveShift != 0)
     std::array<bool, 128> pressed{};
-    const int octOff = processor_.getOctaveShift() * 12;
     for (int midi = 36; midi <= 84; ++midi) {
-        const int shifted = std::clamp(midi + octOff, 0, 127);
-        pressed[static_cast<size_t>(midi)] = processor_.isKeyDownUi(shifted)
-                                          || qwertyNotesDown_[static_cast<size_t>(midi)]
+        pressed[static_cast<size_t>(midi)] = processor_.isKeyDownUi(midi)
+                                          || (qwertyMidiRefCount_[static_cast<size_t>(midi)] > 0)
                                           || (activeMouseKeyMidi_ == midi);
     }
     dm12ui::drawKeybed(g, pressed, hoveredKeyMidi_);
 }
 
-std::vector<int> OpenAmDm12Editor::filteredBrowserSlots() const
-{
-    std::vector<int> out;
-    const int n = processor_.getBankSize(browserBankIdx_);
-    const auto query = browserSearch_.trim().toLowerCase();
-    for (int s = 0; s < n; ++s) {
-        const auto p = processor_.getBankProgram(browserBankIdx_, s);
-        if (browserCategoryFilter_ >= 0 && static_cast<int>(p.category()) != browserCategoryFilter_) {
-            continue;
-        }
-        if (query.isNotEmpty() && !juce::String(p.name()).toLowerCase().contains(query)) {
-            continue;
-        }
-        out.push_back(s);
-    }
-    return out;
-}
-
-void OpenAmDm12Editor::drawPresetBrowserOverlay(juce::Graphics &g)
-{
-    const auto &fonts = dm12ui::Fonts::instance();
-    // Dim backdrop over synth chassis
-    g.setColour(juce::Colours::black.withAlpha(0.72f));
-    g.fillRect(0.0f, 0.0f, static_cast<float>(dm12ui::PANEL_W), static_cast<float>(dm12ui::PANEL_H));
-
-    const auto card = browserCardRect();
-    // Drop shadow
-    g.setColour(juce::Colours::black.withAlpha(0.7f));
-    g.fillRoundedRectangle(card.translated(0.0f, 6.0f).expanded(3.0f), 10.0f);
-
-    // Anodized dark slate card body
-    juce::ColourGradient bg(juce::Colour(0xFF23272D), card.getCentreX(), card.getY(),
-                            juce::Colour(0xFF171A1F), card.getCentreX(), card.getBottom(), false);
-    g.setGradientFill(bg);
-    g.fillRoundedRectangle(card, 8.0f);
-    g.setColour(juce::Colour(0xFF5CEBFF).withAlpha(0.42f));
-    g.drawRoundedRectangle(card, 8.0f, 1.3f);
-
-    // Header bar
-    const auto hdr = juce::Rectangle<float>(card.getX() + 18.0f, card.getY() + 14.0f, card.getWidth() - 36.0f, 34.0f);
-    g.setFont(fonts.makeDisplay(16.0f));
-    g.setColour(juce::Colour(0xFFF0F4F8));
-    g.drawText("OPENAM-DM12 PRESET & .SYX BANK BROWSER", hdr.withWidth(560.0f), juce::Justification::centredLeft);
-
-    // Top-right action buttons: Import .syx/.zip | Export Patch | Export Bank | Init | Close
-    struct ActionBtn { float x, w; const char *txt; juce::Colour accent; };
-    const ActionBtn actions[5] = {
-        {card.getRight() - 522.0f, 128.0f, "IMPORT .SYX / .ZIP", juce::Colour(0xFF4BE4FF)},
-        {card.getRight() - 386.0f, 108.0f, "EXPORT PATCH",       juce::Colour(0xFFFFC15A)},
-        {card.getRight() - 270.0f, 100.0f, "EXPORT BANK",        juce::Colour(0xFFFFC15A)},
-        {card.getRight() - 162.0f,  74.0f, "INIT",               juce::Colour(0xFFB8C2CE)},
-        {card.getRight() -  80.0f,  62.0f, "CLOSE",              juce::Colour(0xFFE5EEF8)},
-    };
-    for (const auto &a : actions) {
-        const auto r = juce::Rectangle<float>(a.x, card.getY() + 17.0f, a.w, 28.0f);
-        g.setColour(a.accent.withAlpha(0.14f));
-        g.fillRoundedRectangle(r, 4.0f);
-        g.setColour(a.accent.withAlpha(0.75f));
-        g.drawRoundedRectangle(r, 4.0f, 1.0f);
-        g.setFont(fonts.makeSemi(10.5f));
-        g.setColour(juce::Colour(0xFFF2F6FA));
-        g.drawText(a.txt, r, juce::Justification::centred);
-    }
-
-    // Bank Tabs Row (y = card.y + 56, h = 28)
-    const int numBanks = processor_.getNumBanks();
-    float bx = card.getX() + 18.0f;
-    for (int b = 0; b < std::min(numBanks, 6); ++b) {
-        const bool sel = (b == browserBankIdx_);
-        const float bw = 196.0f;
-        const auto tab = juce::Rectangle<float>(bx, card.getY() + 56.0f, bw, 26.0f);
-        g.setColour(sel ? juce::Colour(0xFFEAF2F8) : juce::Colour(0xFF2B3038));
-        g.fillRoundedRectangle(tab, 4.0f);
-        g.setColour(sel ? juce::Colour(0xFF5CEBFF) : juce::Colour(0xFF4A525E));
-        g.drawRoundedRectangle(tab, 4.0f, 1.0f);
-        g.setFont(fonts.makeSemi(10.5f));
-        g.setColour(sel ? juce::Colour(0xFF19222C) : juce::Colour(0xFFD2DAE4));
-        const juce::String tabTxt = processor_.getBankName(b) + " (" + juce::String(processor_.getBankSize(b)) + ")";
-        g.drawText(tabTxt, tab.reduced(6.0f, 0.0f), juce::Justification::centredLeft, true);
-        bx += bw + 8.0f;
-    }
-
-    // Category filter pills row (y = card.y + 92, h = 24)
-    const std::pair<int, const char *> catPills[] = {
-        {-1, "ALL"}, {2, "PAD"}, {5, "POLY"}, {1, "BASS"}, {3, "LEAD"},
-        {8, "ARP"}, {9, "SEQ"}, {6, "STAB"}, {11, "AMBIENT"}, {12, "MODULAR"},
-        {10, "PERC"}, {7, "SFX"}
-    };
-    float cx = card.getX() + 18.0f;
-    for (const auto &[catId, catTxt] : catPills) {
-        const bool sel = (browserCategoryFilter_ == catId);
-        const float pw = (catId == 11 || catId == 12) ? 74.0f : 56.0f;
-        const auto pill = juce::Rectangle<float>(cx, card.getY() + 92.0f, pw, 22.0f);
-        g.setColour(sel ? juce::Colour(0xFFFFC15A) : juce::Colour(0xFF272C33));
-        g.fillRoundedRectangle(pill, 11.0f);
-        g.setColour(sel ? juce::Colour(0xFFFFE4A8) : juce::Colour(0xFF454D58));
-        g.drawRoundedRectangle(pill, 11.0f, 0.8f);
-        g.setFont(fonts.makeCond(9.5f));
-        g.setColour(sel ? juce::Colour(0xFF1A1508) : juce::Colour(0xFFCBD3DD));
-        g.drawText(catTxt, pill, juce::Justification::centred);
-        cx += pw + 6.0f;
-    }
-
-    // Patch Grid (4 columns x 10 visible rows, scrollable)
-    const auto slots = filteredBrowserSlots();
-    const auto grid = juce::Rectangle<float>(card.getX() + 18.0f, card.getY() + 124.0f, card.getWidth() - 36.0f, 352.0f);
-    g.setColour(juce::Colour(0xFF121519));
-    g.fillRoundedRectangle(grid, 5.0f);
-    g.setColour(juce::Colour(0xFF39404A));
-    g.drawRoundedRectangle(grid, 5.0f, 1.0f);
-
-    constexpr int kCols = 4;
-    constexpr int kVisRows = 11;
-    const int totalRows = (static_cast<int>(slots.size()) + kCols - 1) / kCols;
-    const int maxScroll = std::max(0, totalRows - kVisRows);
-    const int scroll = std::clamp(browserScrollRow_, 0, maxScroll);
-    const float cellW = (grid.getWidth() - 16.0f) / static_cast<float>(kCols);
-    const float cellH = (grid.getHeight() - 12.0f) / static_cast<float>(kVisRows);
-    const char bankLetter = static_cast<char>('A' + (browserBankIdx_ % 8));
-
-    for (int r = 0; r < kVisRows; ++r) {
-        for (int c = 0; c < kCols; ++c) {
-            const int listIdx = (scroll + r) * kCols + c;
-            if (listIdx >= static_cast<int>(slots.size())) continue;
-            const int slot = slots[static_cast<size_t>(listIdx)];
-            const auto prog = processor_.getBankProgram(browserBankIdx_, slot);
-            const bool isCurrent = (browserBankIdx_ == processor_.getCurrentBankIndex()
-                                    && slot == processor_.getCurrentSlotIndex());
-            const auto cell = juce::Rectangle<float>(
-                grid.getX() + 8.0f + static_cast<float>(c) * cellW,
-                grid.getY() + 6.0f + static_cast<float>(r) * cellH,
-                cellW - 6.0f, cellH - 3.0f);
-
-            g.setColour(isCurrent ? juce::Colour(0xFFEAF2F8) : juce::Colour(0xFF1D2229));
-            g.fillRoundedRectangle(cell, 3.0f);
-            g.setColour(isCurrent ? juce::Colour(0xFF5CEBFF) : juce::Colour(0xFF313842));
-            g.drawRoundedRectangle(cell, 3.0f, isCurrent ? 1.2f : 0.7f);
-
-            g.setFont(fonts.makeMono(10.0f));
-            g.setColour(isCurrent ? juce::Colour(0xFF1C2733) : juce::Colour(0xFF9EA8B4));
-            g.drawText(juce::String::formatted("%c-%03d", bankLetter, slot + 1),
-                       cell.reduced(6.0f, 0.0f).withWidth(44.0f), juce::Justification::centredLeft);
-
-            g.setFont(fonts.makeSans(11.5f));
-            g.setColour(isCurrent ? juce::Colour(0xFF0E141C) : juce::Colour(0xFFE7EDF4));
-            g.drawText(juce::String(prog.name()),
-                       cell.withTrimmedLeft(52.0f).withTrimmedRight(66.0f), juce::Justification::centredLeft, true);
-
-            g.setFont(fonts.makeCond(8.8f));
-            g.setColour(isCurrent ? juce::Colour(0xFF3B4B5C) : juce::Colour(0xFF7B8796));
-            g.drawText(dm12::categoryName(prog.category()),
-                       cell.reduced(6.0f, 0.0f), juce::Justification::centredRight);
-        }
-    }
-
-    // Footer tip (drag-and-drop + clean display path)
-    const auto foot = juce::Rectangle<float>(card.getX() + 18.0f, card.getBottom() - 32.0f, card.getWidth() - 36.0f, 22.0f);
-    g.setFont(fonts.makeMono(9.8f));
-    g.setColour(juce::Colour(0xFFA0AAB6));
-    g.drawText("Drag & drop Behringer DeepMind 12 .syx / .zip banks anywhere onto the plugin  |  User Banks: ~/Documents/OpenAM-DM12/Banks",
-               foot, juce::Justification::centredLeft, true);
-    g.drawText(juce::String(static_cast<int>(slots.size())) + " patches", foot, juce::Justification::centredRight);
-}
-
-bool OpenAmDm12Editor::handleBrowserMouseDown(juce::Point<float> pos)
-{
-    const auto card = browserCardRect();
-    if (!card.contains(pos)) {
-        setPresetBrowserVisible(false);
-        return true;
-    }
-
-    // Top-right action buttons
-    const float btnY = card.getY() + 17.0f;
-    if (pos.y >= btnY && pos.y <= btnY + 28.0f) {
-        if (pos.x >= card.getRight() - 522.0f && pos.x <= card.getRight() - 394.0f) { launchImportFileChooser(); return true; }
-        if (pos.x >= card.getRight() - 386.0f && pos.x <= card.getRight() - 278.0f) { launchExportFileChooser(false); return true; }
-        if (pos.x >= card.getRight() - 270.0f && pos.x <= card.getRight() - 170.0f) { launchExportFileChooser(true); return true; }
-        if (pos.x >= card.getRight() - 162.0f && pos.x <= card.getRight() - 88.0f) {
-            processor_.loadInitPatch();
-            setPresetBrowserVisible(false);
-            return true;
-        }
-        if (pos.x >= card.getRight() - 80.0f && pos.x <= card.getRight() - 18.0f) {
-            setPresetBrowserVisible(false);
-            return true;
-        }
-    }
-
-    // Bank tabs
-    if (pos.y >= card.getY() + 56.0f && pos.y <= card.getY() + 82.0f) {
-        const int numBanks = std::min(processor_.getNumBanks(), 6);
-        float bx = card.getX() + 18.0f;
-        for (int b = 0; b < numBanks; ++b) {
-            if (pos.x >= bx && pos.x <= bx + 196.0f) {
-                browserBankIdx_ = b;
-                browserScrollRow_ = 0;
-                repaint();
-                return true;
-            }
-            bx += 204.0f;
-        }
-    }
-
-    // Category filter pills
-    if (pos.y >= card.getY() + 92.0f && pos.y <= card.getY() + 114.0f) {
-        const std::pair<int, const char *> catPills[] = {
-            {-1, "ALL"}, {2, "PAD"}, {5, "POLY"}, {1, "BASS"}, {3, "LEAD"},
-            {8, "ARP"}, {9, "SEQ"}, {6, "STAB"}, {11, "AMBIENT"}, {12, "MODULAR"},
-            {10, "PERC"}, {7, "SFX"}
-        };
-        float cx = card.getX() + 18.0f;
-        for (const auto &[catId, _] : catPills) {
-            const float pw = (catId == 11 || catId == 12) ? 74.0f : 56.0f;
-            if (pos.x >= cx && pos.x <= cx + pw) {
-                browserCategoryFilter_ = catId;
-                browserScrollRow_ = 0;
-                repaint();
-                return true;
-            }
-            cx += pw + 6.0f;
-        }
-    }
-
-    // Patch grid cells
-    const auto grid = juce::Rectangle<float>(card.getX() + 18.0f, card.getY() + 124.0f, card.getWidth() - 36.0f, 352.0f);
-    if (grid.contains(pos)) {
-        const auto slots = filteredBrowserSlots();
-        constexpr int kCols = 4;
-        constexpr int kVisRows = 11;
-        const int totalRows = (static_cast<int>(slots.size()) + kCols - 1) / kCols;
-        const int maxScroll = std::max(0, totalRows - kVisRows);
-        const int scroll = std::clamp(browserScrollRow_, 0, maxScroll);
-        const float cellW = (grid.getWidth() - 16.0f) / static_cast<float>(kCols);
-        const float cellH = (grid.getHeight() - 12.0f) / static_cast<float>(kVisRows);
-        const int c = std::clamp(static_cast<int>((pos.x - (grid.getX() + 8.0f)) / cellW), 0, kCols - 1);
-        const int r = std::clamp(static_cast<int>((pos.y - (grid.getY() + 6.0f)) / cellH), 0, kVisRows - 1);
-        const int listIdx = (scroll + r) * kCols + c;
-        if (listIdx >= 0 && listIdx < static_cast<int>(slots.size())) {
-            processor_.selectBankAndSlot(browserBankIdx_, slots[static_cast<size_t>(listIdx)]);
-            repaint();
-        }
-        return true;
-    }
-
-    return true;
-}
-
-bool OpenAmDm12Editor::handleBrowserWheel(float deltaY)
-{
-    const auto slots = filteredBrowserSlots();
-    const int totalRows = (static_cast<int>(slots.size()) + 3) / 4;
-    const int maxScroll = std::max(0, totalRows - 11);
-    browserScrollRow_ = std::clamp(browserScrollRow_ + (deltaY > 0.0f ? -2 : 2), 0, maxScroll);
-    repaint();
-    return true;
-}
-
 void OpenAmDm12Editor::paint(juce::Graphics &g)
 {
-    const float sc = currentScale();
-    g.saveState();
-    g.addTransform(juce::AffineTransform::scale(sc));
+    g.fillAll(juce::Colour(0xFF0E1014));
+}
 
+void OpenAmDm12Editor::paintPanelCanvas(juce::Graphics &g)
+{
     g.drawImageAt(chassisBg_, 0, 0);
 
     const dm12::Telemetry telem = useSyntheticTelem_ ? syntheticTelem_ : processor_.getTelemetrySnapshot();
     drawControlLabelsAndWidgets(g, telem);
 
-    if (browserVisible_) {
-        drawPresetBrowserOverlay(g);
-    }
-
     if (fileDragHover_) {
+        const float ph = static_cast<float>(activePanelLogicalHeight());
         g.setColour(juce::Colour(0xFF4BE4FF).withAlpha(0.18f));
-        g.fillRect(0.0f, 0.0f, static_cast<float>(dm12ui::PANEL_W), static_cast<float>(dm12ui::PANEL_H));
+        g.fillRect(0.0f, 0.0f, static_cast<float>(dm12ui::PANEL_W), ph);
         g.setColour(juce::Colour(0xFF5CEBFF));
-        g.drawRect(6.0f, 6.0f, static_cast<float>(dm12ui::PANEL_W - 12), static_cast<float>(dm12ui::PANEL_H - 12), 3.0f);
-        g.setFont(dm12ui::Fonts::instance().makeDisplay(24.0f));
-        g.drawText("DROP DEEPMIND 12 .SYX OR .ZIP BANK TO LOAD",
-                   juce::Rectangle<float>(0.0f, 260.0f, static_cast<float>(dm12ui::PANEL_W), 60.0f),
+        g.drawRect(6.0f, 6.0f, static_cast<float>(dm12ui::PANEL_W - 12), ph - 12.0f, 3.0f);
+        g.setFont(dm12ui::Fonts::instance().makeDisplay(22.0f));
+        g.drawText("DROP .SYX / .ZIP BANK OR .SCL / .KBM / .TUN TUNING FILE",
+                   juce::Rectangle<float>(0.0f, ph * 0.42f, static_cast<float>(dm12ui::PANEL_W), 48.0f),
                    juce::Justification::centred);
     }
-
-    g.restoreState();
 }
 
 void OpenAmDm12Editor::resized()
 {
-    repaint();
+    if (inLayoutUpdate_) {
+        return;
+    }
+    auto area = getLocalBounds();
+    if (toolbar_ != nullptr) {
+        toolbar_->setBounds(area.removeFromTop(suite::SuiteToolbar::kBarHeight));
+    }
+    if (macroStrip_ != nullptr && macroStripVisible_) {
+        macroStrip_->setBounds(area.removeFromTop(kMacroStripHeight));
+    }
+    if (hoverBarVisible_) {
+        hoverBar_.setBounds(area.removeFromBottom(suite::HoverInfoBar::kBarHeight));
+    }
+    panelViewport_.setBounds(area);
+    if (sectionZoom_ != nullptr) {
+        sectionZoom_->resized();
+    }
+    const auto overlayBounds = getLocalBounds().withTrimmedTop(suite::SuiteToolbar::kBarHeight);
+    if (browserOverlay_ != nullptr && browserOverlay_->isVisible()) {
+        browserOverlay_->setBounds(overlayBounds);
+    }
+    if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible()) {
+        settingsOverlay_->setBounds(overlayBounds);
+    }
+}
+
+void OpenAmDm12Editor::syncToolbarState(const Dm12UiTelemetry &fullTelem)
+{
+    if (toolbar_ == nullptr) {
+        return;
+    }
+    const auto prog = processor_.getCurrentProgramCopy();
+    toolbar_->setPatchDisplay(juce::String(prog.name()), processor_.isProgramModified());
+    toolbar_->setUndoState(processor_.canUndo(), processor_.canRedo());
+    toolbar_->setAbState(processor_.abActiveSlot());
+    const auto ext = processor_.getExtendedSettings();
+    toolbar_->setMasterState(masterNormToDb(processor_.getMasterVolume()),
+                             ext.rt.limiterMode,
+                             ext.rt.lockMasterSection || processor_.midiCc().isLocked(OpenAmDm12Processor::kMasterVolId));
+    const auto &dspTelem = useSyntheticTelem_ ? syntheticTelem_ : fullTelem.dsp;
+    toolbar_->updateTelemetry(dspTelem.peakL, dspTelem.peakR,
+                              fullTelem.limiterGrDb, fullTelem.clipped,
+                              dspTelem.activeVoiceCount, fullTelem.cpuLoadPct);
 }
 
 void OpenAmDm12Editor::timerCallback()
 {
-    repaint();
+    const auto fullTelem = processor_.getFullTelemetrySnapshot();
+    const dm12::Telemetry &telem = useSyntheticTelem_ ? syntheticTelem_ : fullTelem.dsp;
+
+    // TAP/HOLD 450 ms long-press detection
+    if (pressedButton_ >= 0 && pressedButton_ < static_cast<int>(buttons_.size())
+        && buttons_[static_cast<size_t>(pressedButton_)].action == BtnAction::TapHold
+        && !tapHoldLongPressFired_) {
+        const double elapsed = juce::Time::getMillisecondCounterHiRes() - tapHoldDownTimeMs_;
+        if (elapsed >= kTapHoldLongPressMs) {
+            tapHoldLongPressFired_ = true;
+            const uint8_t next = processor_.getRawParam(dm12::P_ARP_HOLD) ? 0 : 1;
+            processor_.setRawParamFromUi(dm12::P_ARP_HOLD, next);
+            lcdState_.showBanner(next ? "ARP HOLD: ON" : "ARP HOLD: OFF");
+            panelCanvas_->repaint();
+        }
+    }
+
+    syncToolbarState(fullTelem);
+    if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible()) {
+        settingsOverlay_->refreshLiveStatus();
+    }
+
+    // Idle repaint gating: only repaint PanelCanvas when visible state actually changed!
+    const uint32_t uiGen = processor_.getUiChangeCounter();
+    const uint32_t ccRev = processor_.midiCc().revision();
+    const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const bool bannerVis = lcdState_.transientBanner.isNotEmpty() && nowSec < lcdState_.bannerExpireTime;
+
+    const bool phaseMoved = !reducedMotion_ && (telem.activeVoiceCount > 0 || std::abs(telem.lfo1Phase - lastLfo1Phase_) > 0.025f);
+    const bool dirty = (uiGen != lastUiChangeCounter_)
+                    || (ccRev != lastMidiCcRevision_)
+                    || (telem.activeVoiceCount != lastActiveVoices_)
+                    || (telem.seqCurrentStep != lastSeqStep_)
+                    || (std::abs(telem.modWheel - lastTelemModWheel_) > 0.003f)
+                    || (std::abs(telem.pitchWheel - lastTelemPitchWheel_) > 0.003f)
+                    || (bannerVis != lastBannerVisible_)
+                    || phaseMoved;
+
+    if (dirty) {
+        lastUiChangeCounter_ = uiGen;
+        lastMidiCcRevision_ = ccRev;
+        lastActiveVoices_ = telem.activeVoiceCount;
+        lastSeqStep_ = telem.seqCurrentStep;
+        lastLfo1Phase_ = telem.lfo1Phase;
+        lastTelemModWheel_ = telem.modWheel;
+        lastTelemPitchWheel_ = telem.pitchWheel;
+        lastBannerVisible_ = bannerVis;
+
+        panelCanvas_->repaint();
+        if (macroStrip_ != nullptr && macroStripVisible_) {
+            macroStrip_->repaint();
+        }
+    }
 }
 
-void OpenAmDm12Editor::mouseMove(const juce::MouseEvent &e)
+void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
 {
-    const auto p = toLogical(e.position);
-    if (browserVisible_) {
+    if (!hoverBarVisible_) {
         return;
     }
+
+    auto setParamInfo = [&](int offset, const juce::String &help) {
+        const auto &m = dm12::paramMeta(offset);
+        const auto pid = OpenAmDm12Processor::paramIdForOffset(offset);
+        hoverBar_.setInfo(juce::String(m.name),
+                          dm12::formatParamValue(offset, processor_.getRawParam(offset)),
+                          processor_.midiCc().assignment(pid),
+                          processor_.midiCc().isLocked(pid),
+                          processor_.midiCc().isLearning(pid),
+                          help);
+    };
+
+    if (hoveredFader_ >= 0 && hoveredFader_ < static_cast<int>(faders_.size())) {
+        const int off = resolveFaderParamOffset(faders_[static_cast<size_t>(hoveredFader_)]);
+        if (off >= 0 && off < dm12::RAW_PROGRAM_SIZE) {
+            setParamInfo(off, "Drag to edit (Shift = fine 0.2x, double-click = default, right-click = Lock / CC / Macro)");
+            return;
+        }
+    }
+    if (hoveredVol_) {
+        const auto pid = OpenAmDm12Processor::kMasterVolId;
+        hoverBar_.setInfo("Master Volume",
+                          juce::String(masterNormToDb(processor_.getMasterVolume()), 1) + " dB",
+                          processor_.midiCc().assignment(pid),
+                          processor_.midiCc().isLocked(pid),
+                          processor_.midiCc().isLearning(pid),
+                          "Master output level (double-click = 0 dB, right-click = Lock / CC)");
+        return;
+    }
+    if (hoveredPorta_) {
+        setParamInfo(dm12::P_PORTA_TIME, "Portamento glide time (Shift = fine, right-click = Lock / CC / Macro)");
+        return;
+    }
+    if (hoveredButton_ >= 0 && hoveredButton_ < static_cast<int>(buttons_.size())) {
+        const auto &b = buttons_[static_cast<size_t>(hoveredButton_)];
+        const int off = paramOffsetForButton(b.action);
+        if (off >= 0) {
+            setParamInfo(off, b.action == BtnAction::TapHold
+                ? "Short click = Tap Tempo | Shift / Right-click / Hold >450ms = Arp Hold | Alt-click = Menu"
+                : "Click to toggle (right-click or Alt-click = Lock / CC / Macro)");
+            return;
+        }
+        const juce::String name = b.labelTop.isNotEmpty() ? b.labelTop : b.labelBot;
+        hoverBar_.setInfo(name, isButtonLit(b) ? "ACTIVE" : "IDLE", -1, false, false,
+                          "Hardware panel switch");
+        return;
+    }
+    const int lcdOff = dm12ui::hitTestLcdParamOffset(p, lcdBezelLogicalRect(), processor_, lcdState_);
+    if (lcdOff >= 0 && lcdOff < dm12::RAW_PROGRAM_SIZE) {
+        setParamInfo(lcdOff, "LCD parameter row (dial/scroll to edit, right-click or Alt-click = Lock / CC / Macro)");
+        return;
+    }
+    if (hoveredRotary_) {
+        hoverBar_.setInfo("Value Encoder", "DIAL", -1, false, false, "Drag or scroll to adjust selected LCD parameter or step patches");
+        return;
+    }
+    if (hoveredPitch_) {
+        hoverBar_.setInfo("Pitch Wheel", juce::String(static_cast<int>(std::lround(uiPitchWheelPos_ * 100.0f))) + "%",
+                          -1, false, false, "Spring-return pitch bend wheel");
+        return;
+    }
+    if (hoveredMod_) {
+        hoverBar_.setInfo("Mod Wheel", juce::String(static_cast<int>(std::lround(processor_.getTelemetrySnapshot().modWheel * 100.0f))) + "%",
+                          1, false, false, "Modulation wheel (CC 1; double-click = 0%)");
+        return;
+    }
+    hoverBar_.clearInfo();
+}
+
+void OpenAmDm12Editor::panelMouseMove(const juce::MouseEvent &e)
+{
+    const auto p = e.position;
+    const int prevF = hoveredFader_;
+    const int prevB = hoveredButton_;
+    const bool prevR = hoveredRotary_;
+    const bool prevV = hoveredVol_;
+    const bool prevP = hoveredPorta_;
+    const bool prevPi = hoveredPitch_;
+    const bool prevMo = hoveredMod_;
+    const int prevK = hoveredKeyMidi_;
 
     hoveredFader_ = -1;
     hoveredButton_ = -1;
     hoveredRotary_ = p.getDistanceFrom(rotaryCenter_) <= rotaryRadius_ + 4.0f;
-    hoveredVol_ = p.getDistanceFrom(volKnobCenter_) <= perfKnobRadius_ + 4.0f;
-    hoveredPorta_ = p.getDistanceFrom(portaKnobCenter_) <= perfKnobRadius_ + 4.0f;
-    hoveredPitch_ = pitchWheelLogicalRect().expanded(4.0f).contains(p);
-    hoveredMod_ = modWheelLogicalRect().expanded(4.0f).contains(p);
-    hoveredKeyMidi_ = dm12ui::hitTestKeybed(p);
+
+    if (keyboardVisible_) {
+        hoveredVol_ = p.getDistanceFrom(volKnobCenter_) <= perfKnobRadius_ + 4.0f;
+        hoveredPorta_ = p.getDistanceFrom(portaKnobCenter_) <= perfKnobRadius_ + 4.0f;
+        hoveredPitch_ = pitchWheelLogicalRect().expanded(4.0f).contains(p);
+        hoveredMod_ = modWheelLogicalRect().expanded(4.0f).contains(p);
+        hoveredKeyMidi_ = dm12ui::hitTestKeybed(p);
+    } else {
+        hoveredVol_ = p.getDistanceFrom(compactVolCenter()) <= kCompactKnobRadius + 4.0f;
+        hoveredPorta_ = p.getDistanceFrom(compactPortaCenter()) <= kCompactKnobRadius + 4.0f;
+        hoveredPitch_ = compactPitchRect().expanded(2.0f).contains(p);
+        hoveredMod_ = compactModRect().expanded(2.0f).contains(p);
+        hoveredKeyMidi_ = -1;
+    }
 
     for (int i = 0; i < static_cast<int>(faders_.size()); ++i) {
         if (faders_[static_cast<size_t>(i)].trackRect.expanded(4.0f, 4.0f).contains(p)) {
@@ -1032,137 +1858,294 @@ void OpenAmDm12Editor::mouseMove(const juce::MouseEvent &e)
         }
     }
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
-        if (buttons_[static_cast<size_t>(i)].rect.expanded(2.0f).contains(p)) {
+        const auto &b = buttons_[static_cast<size_t>(i)];
+        if (!keyboardVisible_ && (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp)) {
+            continue;
+        }
+        if (b.rect.expanded(2.0f).contains(p)) {
             hoveredButton_ = i;
             break;
         }
     }
+
+    updateHoverInfoAt(p);
+    if (prevF != hoveredFader_ || prevB != hoveredButton_ || prevR != hoveredRotary_
+        || prevV != hoveredVol_ || prevP != hoveredPorta_ || prevPi != hoveredPitch_
+        || prevMo != hoveredMod_ || prevK != hoveredKeyMidi_) {
+        panelCanvas_->repaint();
+    }
 }
 
-void OpenAmDm12Editor::mouseExit(const juce::MouseEvent &)
+void OpenAmDm12Editor::panelMouseExit(const juce::MouseEvent &)
 {
     hoveredFader_ = -1;
     hoveredButton_ = -1;
     hoveredRotary_ = hoveredVol_ = hoveredPorta_ = hoveredPitch_ = hoveredMod_ = false;
     hoveredKeyMidi_ = -1;
-    repaint();
+    hoverBar_.clearInfo();
+    panelCanvas_->repaint();
 }
 
-void OpenAmDm12Editor::mouseDown(const juce::MouseEvent &e)
+void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
 {
-    grabKeyboardFocus();
-    const auto p = toLogical(e.position);
+    if (qwertyCaptureEnabled_) {
+        grabKeyboardFocus();
+    }
+    const auto p = e.position;
     dragStartLogical_ = p;
+    dragLastShiftDown_ = e.mods.isShiftDown();
+    const bool isPopup = e.mods.isPopupMenu();
+    const bool isAlt = e.mods.isAltDown();
+    const bool isCtx = isPopup || isAlt;
 
-    if (browserVisible_) {
-        handleBrowserMouseDown(p);
-        return;
+    // 1. Unified Right-Click / Alt-Click guard (NEVER triggers left-click edits!)
+    if (isCtx) {
+        // 1a. Hardware Faders
+        for (const auto &f : faders_) {
+            if (f.trackRect.expanded(4.0f, 5.0f).contains(p)) {
+                const int off = resolveFaderParamOffset(f);
+                if (off >= 0 && off < dm12::RAW_PROGRAM_SIZE) {
+                    showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(off), e.getScreenPosition());
+                }
+                return;
+            }
+        }
+        // 1b. Hardware Buttons (TapHold right-click without Alt toggles Hold per Phase 1.3; Alt-click opens menu)
+        for (const auto &b : buttons_) {
+            if (!keyboardVisible_ && (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp)) {
+                continue;
+            }
+            if (b.rect.expanded(2.0f).contains(p)) {
+                if (b.action == BtnAction::TapHold && isPopup && !isAlt) {
+                    const uint8_t next = processor_.getRawParam(dm12::P_ARP_HOLD) ? 0 : 1;
+                    processor_.setRawParamFromUi(dm12::P_ARP_HOLD, next);
+                    lcdState_.showBanner(next ? "ARP HOLD: ON" : "ARP HOLD: OFF");
+                    panelCanvas_->repaint();
+                    return;
+                }
+                if (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp) {
+                    showParamContextMenu(OpenAmDm12Processor::kOctaveShiftId, e.getScreenPosition());
+                    return;
+                }
+                const int off = paramOffsetForButton(b.action);
+                if (off >= 0) {
+                    showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(off), e.getScreenPosition());
+                }
+                return;
+            }
+        }
+        // 1c. LFO 1/2 Waveform LED matrix
+        if (p.x >= 330.0f && p.x <= 388.0f && p.y >= 84.0f && p.y <= 204.0f) {
+            const int off = (p.x < 359.0f) ? dm12::P_LFO1_SHAPE : dm12::P_LFO2_SHAPE;
+            showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(off), e.getScreenPosition());
+            return;
+        }
+        // 1d. Volume & Portamento knobs (Full or Compact)
+        const auto volC = keyboardVisible_ ? volKnobCenter_ : compactVolCenter();
+        const auto porC = keyboardVisible_ ? portaKnobCenter_ : compactPortaCenter();
+        const float kRad = keyboardVisible_ ? perfKnobRadius_ : kCompactKnobRadius;
+        if (p.getDistanceFrom(volC) <= kRad + 5.0f) {
+            showParamContextMenu(OpenAmDm12Processor::kMasterVolId, e.getScreenPosition());
+            return;
+        }
+        if (p.getDistanceFrom(porC) <= kRad + 5.0f) {
+            showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(dm12::P_PORTA_TIME), e.getScreenPosition());
+            return;
+        }
+        // 1e. LCD Parameter Row (CtrlSeq step bar right-click without Alt toggles Skip cleanly; all other LCD params open menu)
+        const int lcdOff = dm12ui::hitTestLcdParamOffset(p, lcdBezelLogicalRect(), processor_, lcdState_);
+        if (lcdOff >= 0 && lcdOff < dm12::RAW_PROGRAM_SIZE) {
+            if (lcdState_.page == dm12ui::LcdPage::CtrlSeq && lcdOff >= dm12::P_SEQ_STEP1
+                && lcdOff <= dm12::P_SEQ_STEP32 && isPopup && !isAlt) {
+                dm12ui::handleLcdMouseDown(p, lcdBezelLogicalRect(), true, processor_, lcdState_, nullptr, nullptr);
+                panelCanvas_->repaint();
+                return;
+            }
+            showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(lcdOff), e.getScreenPosition());
+            return;
+        }
+        return; // Strictly ignore any other right/Alt clicks
     }
 
-    // 1. Check Graphic LCD click
-    if (dm12ui::handleLcdMouseDown(p, lcdBezelLogicalRect(), e.mods.isRightButtonDown(),
+    // 2. Left-click Graphic LCD
+    if (dm12ui::handleLcdMouseDown(p, lcdBezelLogicalRect(), false,
                                    processor_, lcdState_,
-                                   [this]() { setPresetBrowserVisible(true); },
+                                   [this]() { openPatchBrowserOverlay(); },
                                    [this](int act) { handleGlobalOrWriteAction(act); })) {
         dragTarget_ = DragTarget::Lcd;
-        repaint();
+        panelCanvas_->repaint();
         return;
     }
 
-    // 2. Clickable dual 7-LED LFO 1 & LFO 2 waveform column (x = 330..388, y = 84..204)
+    // 3. Clickable dual 7-LED LFO 1 & LFO 2 waveform column
     if (p.x >= 330.0f && p.x <= 388.0f && p.y >= 84.0f && p.y <= 204.0f) {
         const int row = std::clamp(static_cast<int>(std::lround((p.y - 94.0f) / 15.8f)), 0, dm12::NUM_LFO_SHAPES - 1);
-        if (p.x < 359.0f) {
-            processor_.setRawParamFromUi(dm12::P_LFO1_SHAPE, static_cast<uint8_t>(row));
-        } else {
-            processor_.setRawParamFromUi(dm12::P_LFO2_SHAPE, static_cast<uint8_t>(row));
-        }
-        repaint();
+        const int off = (p.x < 359.0f) ? dm12::P_LFO1_SHAPE : dm12::P_LFO2_SHAPE;
+        processor_.setRawParamFromUi(off, static_cast<uint8_t>(row));
+        panelCanvas_->repaint();
         return;
     }
 
-    // 3. Hardware Faders
+    // 4. Hardware Faders (proper single gesture begin -> drag -> end!)
     for (int i = 0; i < static_cast<int>(faders_.size()); ++i) {
         const auto &f = faders_[static_cast<size_t>(i)];
         if (f.trackRect.expanded(4.0f, 5.0f).contains(p)) {
             dragTarget_ = DragTarget::Fader;
             dragIndex_ = i;
             dragStartVal_ = getFaderNormValue(f);
-            // Direct click jump when not holding Shift
+            const int off = resolveFaderParamOffset(f);
+            if (off >= 0 && off < dm12::RAW_PROGRAM_SIZE) {
+                processor_.beginParamGesture(off);
+            }
             if (!e.mods.isShiftDown()) {
                 const float top = f.trackRect.getY() + 7.0f;
                 const float bot = f.trackRect.getBottom() - 7.0f;
                 const float norm = std::clamp((bot - p.y) / std::max(1.0f, bot - top), 0.0f, 1.0f);
-                setFaderNormValue(f, norm);
+                setFaderNormValue(f, norm, true);
                 dragStartVal_ = norm;
             }
-            repaint();
+            updateHoverInfoAt(p);
+            panelCanvas_->repaint();
             return;
         }
     }
 
-    // 4. Hardware Backlit Buttons
+    // 5. Hardware Backlit Buttons
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
-        if (buttons_[static_cast<size_t>(i)].rect.expanded(2.0f).contains(p)) {
+        const auto &b = buttons_[static_cast<size_t>(i)];
+        if (!keyboardVisible_ && (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp)) {
+            continue;
+        }
+        if (b.rect.expanded(2.0f).contains(p)) {
             pressedButton_ = i;
-            handleButtonClick(buttons_[static_cast<size_t>(i)].action);
+            if (b.action == BtnAction::TapHold) {
+                tapHoldDownTimeMs_ = juce::Time::getMillisecondCounterHiRes();
+                tapHoldLongPressFired_ = false;
+                if (e.mods.isShiftDown()) {
+                    tapHoldLongPressFired_ = true;
+                    const uint8_t next = processor_.getRawParam(dm12::P_ARP_HOLD) ? 0 : 1;
+                    processor_.setRawParamFromUi(dm12::P_ARP_HOLD, next);
+                    lcdState_.showBanner(next ? "ARP HOLD: ON" : "ARP HOLD: OFF");
+                }
+                panelCanvas_->repaint();
+                return;
+            }
+            handleButtonClick(b.action);
             return;
         }
     }
 
-    // 5. Rotary Encoder Dial
+    // 5b. Compact Rack Mode octave buttons
+    if (!keyboardVisible_) {
+        if (compactOctDownRect().contains(p)) {
+            handleButtonClick(BtnAction::OctDown);
+            return;
+        }
+        if (compactOctUpRect().contains(p)) {
+            handleButtonClick(BtnAction::OctUp);
+            return;
+        }
+    }
+
+    // 6. Rotary Encoder Dial
     if (p.getDistanceFrom(rotaryCenter_) <= rotaryRadius_ + 5.0f) {
         dragTarget_ = DragTarget::RotaryDial;
         dragStartVal_ = 0.0f;
         return;
     }
 
-    // 6. Performance Knobs (VOLUME, PORTAMENTO)
-    if (p.getDistanceFrom(volKnobCenter_) <= perfKnobRadius_ + 5.0f) {
+    // 7. Performance Knobs (Full or Compact)
+    const auto volC = keyboardVisible_ ? volKnobCenter_ : compactVolCenter();
+    const auto porC = keyboardVisible_ ? portaKnobCenter_ : compactPortaCenter();
+    const float kRad = keyboardVisible_ ? perfKnobRadius_ : kCompactKnobRadius;
+    if (p.getDistanceFrom(volC) <= kRad + 5.0f) {
         dragTarget_ = DragTarget::VolKnob;
         dragStartVal_ = processor_.getMasterVolume();
+        processor_.beginMasterVolGesture();
         return;
     }
-    if (p.getDistanceFrom(portaKnobCenter_) <= perfKnobRadius_ + 5.0f) {
+    if (p.getDistanceFrom(porC) <= kRad + 5.0f) {
         dragTarget_ = DragTarget::PortaKnob;
         dragStartVal_ = static_cast<float>(processor_.getRawParam(dm12::P_PORTA_TIME)) / 255.0f;
+        processor_.beginParamGesture(dm12::P_PORTA_TIME);
         return;
     }
 
-    // 7. Pitch & Mod Wheels
-    if (pitchWheelLogicalRect().expanded(5.0f).contains(p)) {
-        dragTarget_ = DragTarget::PitchWheel;
-        const auto r = pitchWheelLogicalRect();
-        uiPitchWheelPos_ = std::clamp((r.getCentreY() - p.y) / (r.getHeight() * 0.45f), -1.0f, 1.0f);
-        processor_.uiPitchWheel(uiPitchWheelPos_);
-        repaint();
-        return;
-    }
-    if (modWheelLogicalRect().expanded(5.0f).contains(p)) {
-        dragTarget_ = DragTarget::ModWheel;
-        const auto r = modWheelLogicalRect();
-        uiModWheelPos_ = std::clamp((r.getBottom() - p.y) / r.getHeight(), 0.0f, 1.0f);
-        processor_.uiModWheel(uiModWheelPos_);
-        repaint();
-        return;
+    // 8. Pitch & Mod Wheels (vertical in Expanded mode, horizontal in Compact mode)
+    if (keyboardVisible_) {
+        if (pitchWheelLogicalRect().expanded(5.0f).contains(p)) {
+            dragTarget_ = DragTarget::PitchWheel;
+            const auto r = pitchWheelLogicalRect();
+            uiPitchWheelPos_ = std::clamp((r.getCentreY() - p.y) / (r.getHeight() * 0.45f), -1.0f, 1.0f);
+            processor_.uiPitchWheel(uiPitchWheelPos_);
+            panelCanvas_->repaint();
+            return;
+        }
+        if (modWheelLogicalRect().expanded(5.0f).contains(p)) {
+            dragTarget_ = DragTarget::ModWheel;
+            const auto r = modWheelLogicalRect();
+            uiModWheelPos_ = std::clamp((r.getBottom() - p.y) / r.getHeight(), 0.0f, 1.0f);
+            processor_.uiModWheel(uiModWheelPos_);
+            panelCanvas_->repaint();
+            return;
+        }
+    } else {
+        if (compactPitchRect().contains(p)) {
+            dragTarget_ = DragTarget::PitchWheel;
+            const auto r = compactPitchRect().withTrimmedLeft(40.0f);
+            uiPitchWheelPos_ = std::clamp(((p.x - r.getX()) / std::max(1.0f, r.getWidth())) * 2.0f - 1.0f, -1.0f, 1.0f);
+            processor_.uiPitchWheel(uiPitchWheelPos_);
+            panelCanvas_->repaint();
+            return;
+        }
+        if (compactModRect().contains(p)) {
+            dragTarget_ = DragTarget::ModWheel;
+            const auto r = compactModRect().withTrimmedLeft(40.0f);
+            uiModWheelPos_ = std::clamp((p.x - r.getX()) / std::max(1.0f, r.getWidth()), 0.0f, 1.0f);
+            processor_.uiModWheel(uiModWheelPos_);
+            panelCanvas_->repaint();
+            return;
+        }
     }
 
-    // 8. 49-key playable keyboard
-    float vel = 0.85f;
-    const int midi = dm12ui::hitTestKeybed(p, &vel);
-    if (midi >= 0) {
-        dragTarget_ = DragTarget::Keybed;
-        activeMouseKeyMidi_ = midi;
-        processor_.uiNoteOn(midi, vel);
-        repaint();
+    // 9. 49-key playable keyboard (Expanded mode only)
+    if (keyboardVisible_) {
+        float vel = 0.85f;
+        const int midi = dm12ui::hitTestKeybed(p, &vel);
+        if (midi >= 0) {
+            dragTarget_ = DragTarget::Keybed;
+            activeMouseKeyMidi_ = midi;
+            processor_.uiNoteOn(midi, vel);
+            panelCanvas_->repaint();
+        }
     }
 }
 
-void OpenAmDm12Editor::mouseDrag(const juce::MouseEvent &e)
+void OpenAmDm12Editor::panelMouseDrag(const juce::MouseEvent &e)
 {
-    const auto p = toLogical(e.position);
+    if (dragTarget_ == DragTarget::None) {
+        return;
+    }
+    const auto p = e.position;
+    const bool shift = e.mods.isShiftDown();
+
+    // Re-anchor smoothly whenever Shift toggles mid-drag (zero jump!)
+    if (shift != dragLastShiftDown_) {
+        dragLastShiftDown_ = shift;
+        dragStartLogical_ = p;
+        if (dragTarget_ == DragTarget::Fader && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(faders_.size())) {
+            dragStartVal_ = getFaderNormValue(faders_[static_cast<size_t>(dragIndex_)]);
+        } else if (dragTarget_ == DragTarget::VolKnob) {
+            dragStartVal_ = processor_.getMasterVolume();
+        } else if (dragTarget_ == DragTarget::PortaKnob) {
+            dragStartVal_ = static_cast<float>(processor_.getRawParam(dm12::P_PORTA_TIME)) / 255.0f;
+        } else if (dragTarget_ == DragTarget::RotaryDial) {
+            dragStartVal_ = 0.0f;
+        }
+    }
+
     const float dy = dragStartLogical_.y - p.y;
-    const float fineScale = e.mods.isShiftDown() ? 0.25f : 1.0f;
+    const float fineScale = shift ? 0.20f : 1.0f;
 
     switch (dragTarget_) {
         case DragTarget::Fader:
@@ -1170,45 +2153,56 @@ void OpenAmDm12Editor::mouseDrag(const juce::MouseEvent &e)
                 const auto &f = faders_[static_cast<size_t>(dragIndex_)];
                 const float span = std::max(10.0f, f.trackRect.getHeight() - 14.0f);
                 const float norm = std::clamp(dragStartVal_ + (dy / span) * fineScale, 0.0f, 1.0f);
-                setFaderNormValue(f, norm);
-                repaint();
+                setFaderNormValue(f, norm, true);
+                updateHoverInfoAt(p);
+                panelCanvas_->repaint();
             }
             break;
         case DragTarget::RotaryDial: {
-            const float stepPx = e.mods.isShiftDown() ? 16.0f : 6.0f;
+            const float stepPx = shift ? 18.0f : 6.0f;
             const int steps = static_cast<int>(std::trunc((dy - dragStartVal_) / stepPx));
             if (steps != 0) {
                 dragStartVal_ += static_cast<float>(steps) * stepPx;
                 rotaryAngle_ += static_cast<float>(steps) * 0.26f;
                 dm12ui::adjustSelectedLcdItem(processor_, lcdState_, steps);
-                repaint();
+                panelCanvas_->repaint();
             }
             break;
         }
         case DragTarget::VolKnob:
-            processor_.setMasterVolumeFromUi(std::clamp(dragStartVal_ + (dy / 130.0f) * fineScale, 0.0f, 1.0f));
-            repaint();
+            processor_.setMasterVolDuringGesture(std::clamp(dragStartVal_ + (dy / 130.0f) * fineScale, 0.0f, 1.0f));
+            updateHoverInfoAt(p);
+            panelCanvas_->repaint();
             break;
         case DragTarget::PortaKnob: {
             const float n = std::clamp(dragStartVal_ + (dy / 130.0f) * fineScale, 0.0f, 1.0f);
-            processor_.setRawParamFromUi(dm12::P_PORTA_TIME, static_cast<uint8_t>(std::lround(n * 255.0f)));
-            repaint();
+            processor_.setParamDuringGesture(dm12::P_PORTA_TIME, static_cast<uint8_t>(std::lround(n * 255.0f)));
+            updateHoverInfoAt(p);
+            panelCanvas_->repaint();
             break;
         }
-        case DragTarget::PitchWheel: {
-            const auto r = pitchWheelLogicalRect();
-            uiPitchWheelPos_ = std::clamp((r.getCentreY() - p.y) / (r.getHeight() * 0.45f), -1.0f, 1.0f);
+        case DragTarget::PitchWheel:
+            if (keyboardVisible_) {
+                const auto r = pitchWheelLogicalRect();
+                uiPitchWheelPos_ = std::clamp((r.getCentreY() - p.y) / (r.getHeight() * 0.45f), -1.0f, 1.0f);
+            } else {
+                const auto r = compactPitchRect().withTrimmedLeft(40.0f);
+                uiPitchWheelPos_ = std::clamp(((p.x - r.getX()) / std::max(1.0f, r.getWidth())) * 2.0f - 1.0f, -1.0f, 1.0f);
+            }
             processor_.uiPitchWheel(uiPitchWheelPos_);
-            repaint();
+            panelCanvas_->repaint();
             break;
-        }
-        case DragTarget::ModWheel: {
-            const auto r = modWheelLogicalRect();
-            uiModWheelPos_ = std::clamp((r.getBottom() - p.y) / r.getHeight(), 0.0f, 1.0f);
+        case DragTarget::ModWheel:
+            if (keyboardVisible_) {
+                const auto r = modWheelLogicalRect();
+                uiModWheelPos_ = std::clamp((r.getBottom() - p.y) / r.getHeight(), 0.0f, 1.0f);
+            } else {
+                const auto r = compactModRect().withTrimmedLeft(40.0f);
+                uiModWheelPos_ = std::clamp((p.x - r.getX()) / std::max(1.0f, r.getWidth()), 0.0f, 1.0f);
+            }
             processor_.uiModWheel(uiModWheelPos_);
-            repaint();
+            panelCanvas_->repaint();
             break;
-        }
         case DragTarget::Keybed: {
             float vel = 0.85f;
             const int midi = dm12ui::hitTestKeybed(p, &vel);
@@ -1217,15 +2211,15 @@ void OpenAmDm12Editor::mouseDrag(const juce::MouseEvent &e)
                 activeMouseKeyMidi_ = midi;
                 processor_.uiNoteOn(midi, vel);
             }
-            // Vertical drag on held key sends expressive channel aftertouch!
             const float aft = std::clamp((p.y - dragStartLogical_.y) / 90.0f, 0.0f, 1.0f);
             processor_.uiAftertouch(aft);
-            repaint();
+            panelCanvas_->repaint();
             break;
         }
         case DragTarget::Lcd:
-            if (dm12ui::handleLcdMouseDrag(p, lcdBezelLogicalRect(), processor_, lcdState_)) {
-                repaint();
+            if (dm12ui::handleLcdMouseDrag(p, lcdBezelLogicalRect(), e.mods.isRightButtonDown() || e.mods.isPopupMenu(),
+                                           processor_, lcdState_)) {
+                panelCanvas_->repaint();
             }
             break;
         case DragTarget::None:
@@ -1233,8 +2227,23 @@ void OpenAmDm12Editor::mouseDrag(const juce::MouseEvent &e)
     }
 }
 
-void OpenAmDm12Editor::mouseUp(const juce::MouseEvent &)
+void OpenAmDm12Editor::endActiveDragGesture()
 {
+    processor_.endParamGesture();
+    processor_.endMasterVolGesture();
+    dragTarget_ = DragTarget::None;
+    dragIndex_ = -1;
+}
+
+void OpenAmDm12Editor::panelMouseUp(const juce::MouseEvent &)
+{
+    if (pressedButton_ >= 0 && pressedButton_ < static_cast<int>(buttons_.size())
+        && buttons_[static_cast<size_t>(pressedButton_)].action == BtnAction::TapHold
+        && !tapHoldLongPressFired_) {
+        processor_.uiTapTempo();
+        lcdState_.showBanner("TAP TEMPO: " + juce::String(20 + static_cast<int>(processor_.getRawParam(dm12::P_ARP_RATE))) + " BPM");
+    }
+
     if (dragTarget_ == DragTarget::PitchWheel) {
         uiPitchWheelPos_ = 0.0f;
         processor_.uiPitchWheel(0.0f);
@@ -1246,18 +2255,22 @@ void OpenAmDm12Editor::mouseUp(const juce::MouseEvent &)
         }
         processor_.uiAftertouch(0.0f);
     }
-    dragTarget_ = DragTarget::None;
-    dragIndex_ = -1;
+    endActiveDragGesture();
     pressedButton_ = -1;
-    repaint();
+    panelCanvas_->repaint();
 }
 
-void OpenAmDm12Editor::mouseDoubleClick(const juce::MouseEvent &e)
+void OpenAmDm12Editor::panelMouseDoubleClick(const juce::MouseEvent &e)
 {
-    if (browserVisible_) {
+    if (e.mods.isPopupMenu() || e.mods.isAltDown()) {
         return;
     }
-    const auto p = toLogical(e.position);
+    const auto p = e.position;
+
+    if (dm12ui::handleLcdDoubleClick(p, lcdBezelLogicalRect(), lcdState_)) {
+        panelCanvas_->repaint();
+        return;
+    }
 
     for (const auto &f : faders_) {
         if (f.trackRect.expanded(4.0f, 5.0f).contains(p)) {
@@ -1268,46 +2281,46 @@ void OpenAmDm12Editor::mouseDoubleClick(const juce::MouseEvent &e)
                     ? static_cast<uint8_t>(static_cast<int8_t>(m.defaultVal))
                     : static_cast<uint8_t>(m.defaultVal);
                 processor_.setRawParamFromUi(off, defByte);
-                repaint();
+                panelCanvas_->repaint();
             }
             return;
         }
     }
-    if (p.getDistanceFrom(volKnobCenter_) <= perfKnobRadius_ + 5.0f) {
+    const auto volC = keyboardVisible_ ? volKnobCenter_ : compactVolCenter();
+    const auto porC = keyboardVisible_ ? portaKnobCenter_ : compactPortaCenter();
+    const float kRad = keyboardVisible_ ? perfKnobRadius_ : kCompactKnobRadius;
+    if (p.getDistanceFrom(volC) <= kRad + 5.0f) {
         processor_.setMasterVolumeFromUi(0.85f);
-        repaint();
+        panelCanvas_->repaint();
         return;
     }
-    if (p.getDistanceFrom(portaKnobCenter_) <= perfKnobRadius_ + 5.0f) {
+    if (p.getDistanceFrom(porC) <= kRad + 5.0f) {
         processor_.setRawParamFromUi(dm12::P_PORTA_TIME, 0);
-        repaint();
+        panelCanvas_->repaint();
         return;
     }
-    if (modWheelLogicalRect().expanded(5.0f).contains(p)) {
+    const auto modR = keyboardVisible_ ? modWheelLogicalRect().expanded(5.0f) : compactModRect();
+    if (modR.contains(p)) {
         uiModWheelPos_ = 0.0f;
         processor_.uiModWheel(0.0f);
-        repaint();
+        panelCanvas_->repaint();
     }
 }
 
-void OpenAmDm12Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
+void OpenAmDm12Editor::panelMouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
 {
-    if (std::abs(wheel.deltaY) < 0.0001f) {
+    if (!scrollWheelEnabled_ || std::abs(wheel.deltaY) < 0.0001f) {
         return;
     }
-    const auto p = toLogical(e.position);
-    if (browserVisible_) {
-        handleBrowserWheel(wheel.deltaY);
-        return;
-    }
-
+    const auto p = e.position;
     const float dir = (wheel.deltaY > 0.0f) ? 1.0f : -1.0f;
     const float step = e.mods.isShiftDown() ? 0.01f : 0.035f;
 
     for (const auto &f : faders_) {
         if (f.trackRect.expanded(4.0f, 5.0f).contains(p)) {
-            setFaderNormValue(f, getFaderNormValue(f) + dir * step);
-            repaint();
+            setFaderNormValue(f, getFaderNormValue(f) + dir * step, false);
+            updateHoverInfoAt(p);
+            panelCanvas_->repaint();
             return;
         }
     }
@@ -1315,80 +2328,34 @@ void OpenAmDm12Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mou
         const int delta = (dir > 0.0f) ? 1 : -1;
         rotaryAngle_ += static_cast<float>(delta) * 0.22f;
         dm12ui::adjustSelectedLcdItem(processor_, lcdState_, delta);
-        repaint();
+        panelCanvas_->repaint();
         return;
     }
-    if (p.getDistanceFrom(volKnobCenter_) <= perfKnobRadius_ + 5.0f) {
+    const auto volC = keyboardVisible_ ? volKnobCenter_ : compactVolCenter();
+    const auto porC = keyboardVisible_ ? portaKnobCenter_ : compactPortaCenter();
+    const float kRad = keyboardVisible_ ? perfKnobRadius_ : kCompactKnobRadius;
+    if (p.getDistanceFrom(volC) <= kRad + 5.0f) {
         processor_.setMasterVolumeFromUi(processor_.getMasterVolume() + dir * step);
-        repaint();
+        panelCanvas_->repaint();
         return;
     }
-    if (p.getDistanceFrom(portaKnobCenter_) <= perfKnobRadius_ + 5.0f) {
+    if (p.getDistanceFrom(porC) <= kRad + 5.0f) {
         const int cur = processor_.getRawParam(dm12::P_PORTA_TIME);
-        processor_.setRawParamFromUi(dm12::P_PORTA_TIME, static_cast<uint8_t>(std::clamp(cur + static_cast<int>(dir * 8.0f), 0, 255)));
-        repaint();
+        const int portaStep = e.mods.isShiftDown() ? 1 : 8;
+        processor_.setRawParamFromUi(dm12::P_PORTA_TIME, static_cast<uint8_t>(std::clamp(cur + static_cast<int>(dir) * portaStep, 0, 255)));
+        panelCanvas_->repaint();
         return;
     }
-    if (modWheelLogicalRect().expanded(5.0f).contains(p)) {
-        uiModWheelPos_ = std::clamp(uiModWheelPos_ + dir * 0.06f, 0.0f, 1.0f);
+    const auto modR = keyboardVisible_ ? modWheelLogicalRect().expanded(5.0f) : compactModRect();
+    if (modR.contains(p)) {
+        const float cur = processor_.getTelemetrySnapshot().modWheel;
+        uiModWheelPos_ = std::clamp(cur + dir * (e.mods.isShiftDown() ? 0.015f : 0.06f), 0.0f, 1.0f);
         processor_.uiModWheel(uiModWheelPos_);
-        repaint();
+        panelCanvas_->repaint();
     }
 }
 
-bool OpenAmDm12Editor::keyPressed(const juce::KeyPress &key)
-{
-    if (key == juce::KeyPress::escapeKey) {
-        if (browserVisible_) {
-            setPresetBrowserVisible(false);
-            return true;
-        }
-        processor_.uiPanic();
-        qwertyNotesDown_.fill(false);
-        lcdState_.showBanner("MIDI PANIC (ALL NOTES OFF)");
-        repaint();
-        return true;
-    }
-
-    if (browserVisible_) {
-        return false;
-    }
-
-    const int midi = qwertyCharToMidi(static_cast<int>(key.getTextCharacter()));
-    if (midi >= 0) {
-        if (!qwertyNotesDown_[static_cast<size_t>(midi)]) {
-            qwertyNotesDown_[static_cast<size_t>(midi)] = true;
-            processor_.uiNoteOn(midi, 0.88f);
-            repaint();
-        }
-        return true;
-    }
-    return false;
-}
-
-bool OpenAmDm12Editor::keyStateChanged(bool /*isKeyDown*/)
-{
-    static const int kWatchChars[] = {
-        'z','s','x','d','c','v','g','b','h','n','j','m',',',
-        'q','2','w','3','e','r','5','t','6','y','7','u','i'
-    };
-    bool changed = false;
-    for (int ch : kWatchChars) {
-        const int midi = qwertyCharToMidi(ch);
-        if (midi < 0) continue;
-        const bool down = juce::KeyPress::isKeyCurrentlyDown(ch)
-                       || (ch >= 'a' && ch <= 'z' && juce::KeyPress::isKeyCurrentlyDown(ch - 32));
-        if (qwertyNotesDown_[static_cast<size_t>(midi)] && !down) {
-            qwertyNotesDown_[static_cast<size_t>(midi)] = false;
-            processor_.uiNoteOff(midi);
-            changed = true;
-        }
-    }
-    if (changed) repaint();
-    return changed;
-}
-
-void OpenAmDm12Editor::focusLost(FocusChangeType)
+void OpenAmDm12Editor::releaseAllPerformanceInputs()
 {
     if (uiPitchWheelPos_ != 0.0f) {
         uiPitchWheelPos_ = 0.0f;
@@ -1398,20 +2365,133 @@ void OpenAmDm12Editor::focusLost(FocusChangeType)
         processor_.uiNoteOff(activeMouseKeyMidi_);
         activeMouseKeyMidi_ = -1;
     }
+    qwertyPhysDown_.fill(false);
     for (int m = 0; m < 128; ++m) {
-        if (qwertyNotesDown_[static_cast<size_t>(m)]) {
-            qwertyNotesDown_[static_cast<size_t>(m)] = false;
+        if (qwertyMidiRefCount_[static_cast<size_t>(m)] > 0) {
+            qwertyMidiRefCount_[static_cast<size_t>(m)] = 0;
             processor_.uiNoteOff(m);
         }
     }
-    repaint();
+}
+
+bool OpenAmDm12Editor::keyPressed(const juce::KeyPress &key)
+{
+    if (key == juce::KeyPress::escapeKey) {
+        if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible()) {
+            settingsOverlay_->setVisible(false);
+            return true;
+        }
+        if (browserOverlay_ != nullptr && browserOverlay_->isVisible()) {
+            processor_.triggerAutoAudition(false);
+            browserOverlay_->setVisible(false);
+            return true;
+        }
+        if (sectionZoom_ != nullptr && sectionZoom_->zoomedSection() >= 0) {
+            sectionZoom_->zoomTo(-1);
+            return true;
+        }
+        processor_.uiPanic();
+        releaseAllPerformanceInputs();
+        lcdState_.showBanner("MIDI PANIC (ALL NOTES OFF)");
+        panelCanvas_->repaint();
+        return true;
+    }
+
+    // Never steal typing or Undo/Redo from focused TextEditors (e.g. Browser Search, Settings inputs)
+    if (isTextEditorFocused()) {
+        return false;
+    }
+
+    const auto mods = key.getModifiers();
+    const bool cmdOrCtrl = mods.isCommandDown() || mods.isCtrlDown();
+    if (cmdOrCtrl) {
+        const int kc = key.getKeyCode();
+        if (kc == 'z' || kc == 'Z') {
+            if (mods.isShiftDown()) {
+                if (processor_.performRedo()) {
+                    lcdState_.showBanner("REDO");
+                    panelCanvas_->repaint();
+                }
+            } else {
+                if (processor_.performUndo()) {
+                    lcdState_.showBanner("UNDO");
+                    panelCanvas_->repaint();
+                }
+            }
+            return true;
+        }
+        if (kc == 'y' || kc == 'Y') {
+            if (processor_.performRedo()) {
+                lcdState_.showBanner("REDO");
+                panelCanvas_->repaint();
+            }
+            return true;
+        }
+        return false; // Never trigger QWERTY notes while Cmd/Ctrl is held
+    }
+
+    if (mods.isAltDown()) {
+        return false;
+    }
+    if ((browserOverlay_ != nullptr && browserOverlay_->isVisible())
+        || (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())) {
+        return false;
+    }
+    if (!qwertyCaptureEnabled_) {
+        return false;
+    }
+
+    const int idx = findQwertyKeyIndex(static_cast<int>(key.getTextCharacter()));
+    if (idx >= 0) {
+        if (!qwertyPhysDown_[static_cast<size_t>(idx)]) {
+            qwertyPhysDown_[static_cast<size_t>(idx)] = true;
+            const int midi = kQwertyKeys[static_cast<size_t>(idx)].midiNote;
+            if (qwertyMidiRefCount_[static_cast<size_t>(midi)]++ == 0) {
+                processor_.uiNoteOn(midi, 0.88f);
+                panelCanvas_->repaint();
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool OpenAmDm12Editor::keyStateChanged(bool /*isKeyDown*/)
+{
+    bool changed = false;
+    for (size_t i = 0; i < kQwertyKeys.size(); ++i) {
+        if (!qwertyPhysDown_[i]) {
+            continue;
+        }
+        if (!isQwertyPhysicalKeyDown(kQwertyKeys[i].keyChar)) {
+            qwertyPhysDown_[i] = false;
+            const int midi = kQwertyKeys[i].midiNote;
+            auto &rc = qwertyMidiRefCount_[static_cast<size_t>(midi)];
+            if (rc > 0 && --rc == 0) {
+                processor_.uiNoteOff(midi);
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        panelCanvas_->repaint();
+    }
+    return changed;
+}
+
+void OpenAmDm12Editor::focusLost(FocusChangeType)
+{
+    endActiveDragGesture();
+    releaseAllPerformanceInputs();
+    panelCanvas_->repaint();
 }
 
 bool OpenAmDm12Editor::isInterestedInFileDrag(const juce::StringArray &files)
 {
     for (const auto &f : files) {
         const auto low = f.toLowerCase();
-        if (low.endsWith(".syx") || low.endsWith(".zip") || juce::File(f).isDirectory()) {
+        if (low.endsWith(".syx") || low.endsWith(".zip") || low.endsWith(".scl")
+            || low.endsWith(".kbm") || low.endsWith(".tun") || juce::File(f).isDirectory()) {
             return true;
         }
     }
@@ -1421,57 +2501,149 @@ bool OpenAmDm12Editor::isInterestedInFileDrag(const juce::StringArray &files)
 void OpenAmDm12Editor::fileDragEnter(const juce::StringArray &, int, int)
 {
     fileDragHover_ = true;
-    repaint();
+    panelCanvas_->repaint();
 }
 
 void OpenAmDm12Editor::fileDragExit(const juce::StringArray &)
 {
     fileDragHover_ = false;
-    repaint();
+    panelCanvas_->repaint();
 }
 
 void OpenAmDm12Editor::filesDropped(const juce::StringArray &files, int, int)
 {
     fileDragHover_ = false;
-    juce::String msg;
-    processor_.importSyxOrZipFiles(files, msg);
-    browserBankIdx_ = processor_.getCurrentBankIndex();
-    browserScrollRow_ = 0;
-    lcdState_.showBanner(msg, 3.5);
-    repaint();
+    juce::StringArray bankPaths;
+    juce::String tuningBanner;
+    for (const auto &p : files) {
+        const auto low = p.toLowerCase();
+        const juce::File f(p);
+        if (low.endsWith(".scl")) {
+            tuningBanner = processor_.loadScalaFile(f) ? ("LOADED " + f.getFileName()) : "INVALID .SCL";
+        } else if (low.endsWith(".kbm")) {
+            tuningBanner = processor_.loadKbmFile(f) ? ("LOADED " + f.getFileName()) : "INVALID .KBM";
+        } else if (low.endsWith(".tun")) {
+            tuningBanner = processor_.loadTunFile(f) ? ("LOADED " + f.getFileName()) : "INVALID .TUN";
+        } else {
+            bankPaths.add(p);
+        }
+    }
+    if (!bankPaths.isEmpty()) {
+        juce::String msg;
+        processor_.importSyxOrZipFiles(bankPaths, msg);
+        lcdState_.showBanner(msg, 3.5);
+        if (browserOverlay_ != nullptr) {
+            browserOverlay_->reload();
+        }
+    } else if (tuningBanner.isNotEmpty()) {
+        lcdState_.showBanner(tuningBanner, 3.5);
+    }
+    panelCanvas_->repaint();
 }
 
 void OpenAmDm12Editor::setLcdPageForTesting(dm12ui::LcdPage page)
 {
     lcdState_.setPage(page);
-    repaint();
+    syncToolbarState(processor_.getFullTelemetrySnapshot());
+    panelCanvas_->repaint();
 }
 
 void OpenAmDm12Editor::setPresetBrowserVisible(bool visible)
 {
-    browserVisible_ = visible;
     if (visible) {
-        browserBankIdx_ = std::clamp(processor_.getCurrentBankIndex(), 0, std::max(0, processor_.getNumBanks() - 1));
+        openPatchBrowserOverlay();
+        return;
     }
-    repaint();
+    processor_.triggerAutoAudition(false);
+    if (browserOverlay_ != nullptr) {
+        browserOverlay_->setVisible(false);
+    }
+    panelCanvas_->repaint();
+}
+
+bool OpenAmDm12Editor::isPresetBrowserVisible() const noexcept
+{
+    return browserOverlay_ != nullptr && browserOverlay_->isVisible();
+}
+
+void OpenAmDm12Editor::setSettingsDialogVisible(bool visible)
+{
+    if (visible) {
+        openSettingsOverlay();
+        return;
+    }
+    if (settingsOverlay_ != nullptr) {
+        settingsOverlay_->setVisible(false);
+    }
+    panelCanvas_->repaint();
+}
+
+bool OpenAmDm12Editor::isSettingsDialogVisible() const noexcept
+{
+    return settingsOverlay_ != nullptr && settingsOverlay_->isVisible();
+}
+
+void OpenAmDm12Editor::setKeyboardVisibleForTesting(bool visible)
+{
+    auto s = processor_.getExtendedSettings();
+    s.keyboardVisible = visible;
+    processor_.applyExtendedSettings(s, false);
+    applyUiSettings(s, true);
 }
 
 void OpenAmDm12Editor::setEnvCurvesModeForTesting(bool curves)
 {
     lcdState_.envCurvesMode = curves;
-    repaint();
+    panelCanvas_->repaint();
 }
 
 void OpenAmDm12Editor::setSyntheticTelemetryForTesting(const dm12::Telemetry &t)
 {
     useSyntheticTelem_ = true;
     syntheticTelem_ = t;
-    repaint();
+    syncToolbarState(processor_.getFullTelemetrySnapshot());
+    panelCanvas_->repaint();
 }
 
 bool OpenAmDm12Editor::verifyLayoutInvariants(juce::String &reportOut) const
 {
-    const juce::Rectangle<float> canvas(0.0f, 0.0f, static_cast<float>(dm12ui::PANEL_W), static_cast<float>(dm12ui::PANEL_H));
+    int issues = 0;
+    juce::String rep;
+
+    // 1. Verify docked chrome layout (Toolbar, optional Macro strip, PanelViewport, optional HoverInfoBar)
+    const auto edBounds = getLocalBounds();
+    if (toolbar_ == nullptr || !edBounds.contains(toolbar_->getBounds()) || toolbar_->getHeight() != suite::SuiteToolbar::kBarHeight) {
+        rep += "Toolbar bounds invalid\n";
+        ++issues;
+    }
+    if (!edBounds.contains(panelViewport_.getBounds()) || panelViewport_.getWidth() <= 0 || panelViewport_.getHeight() <= 0) {
+        rep += "PanelViewport bounds invalid\n";
+        ++issues;
+    }
+    if (toolbar_ != nullptr && toolbar_->getBounds().intersects(panelViewport_.getBounds())) {
+        rep += "Toolbar overlaps PanelViewport\n";
+        ++issues;
+    }
+    if (hoverBarVisible_) {
+        if (!edBounds.contains(hoverBar_.getBounds()) || hoverBar_.getHeight() != suite::HoverInfoBar::kBarHeight) {
+            rep += "HoverInfoBar bounds invalid\n";
+            ++issues;
+        }
+        if (hoverBar_.getBounds().intersects(panelViewport_.getBounds())) {
+            rep += "HoverInfoBar overlaps PanelViewport\n";
+            ++issues;
+        }
+    }
+    if (macroStrip_ != nullptr && macroStripVisible_) {
+        if (!edBounds.contains(macroStrip_->getBounds()) || macroStrip_->getBounds().intersects(panelViewport_.getBounds())) {
+            rep += "MacroStrip bounds invalid or overlapping\n";
+            ++issues;
+        }
+    }
+
+    // 2. Verify hardware front-panel geometry (Expanded 1600x620 or Compact 1600x336)
+    const juce::Rectangle<float> canvas(0.0f, 0.0f, static_cast<float>(dm12ui::PANEL_W),
+                                        static_cast<float>(activePanelLogicalHeight()));
     struct Box { juce::String name; juce::Rectangle<float> r; };
     std::vector<Box> boxes;
 
@@ -1479,17 +2651,30 @@ bool OpenAmDm12Editor::verifyLayoutInvariants(juce::String &reportOut) const
         boxes.push_back({"Fader:" + f.label1 + " " + f.label2, f.trackRect});
     }
     for (const auto &b : buttons_) {
+        if (!keyboardVisible_ && (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp)) {
+            continue;
+        }
         boxes.push_back({"Btn:" + (b.labelTop.isNotEmpty() ? b.labelTop : b.labelBot), b.rect});
     }
     boxes.push_back({"LCD", lcdBezelLogicalRect()});
     boxes.push_back({"Rotary", {rotaryCenter_.x - rotaryRadius_, rotaryCenter_.y - rotaryRadius_, rotaryRadius_ * 2.0f, rotaryRadius_ * 2.0f}});
-    boxes.push_back({"VolKnob", {volKnobCenter_.x - perfKnobRadius_, volKnobCenter_.y - perfKnobRadius_, perfKnobRadius_ * 2.0f, perfKnobRadius_ * 2.0f}});
-    boxes.push_back({"PortaKnob", {portaKnobCenter_.x - perfKnobRadius_, portaKnobCenter_.y - perfKnobRadius_, perfKnobRadius_ * 2.0f, perfKnobRadius_ * 2.0f}});
-    boxes.push_back({"PitchWheel", pitchWheelLogicalRect()});
-    boxes.push_back({"ModWheel", modWheelLogicalRect()});
 
-    int issues = 0;
-    juce::String rep;
+    if (keyboardVisible_) {
+        boxes.push_back({"VolKnob", {volKnobCenter_.x - perfKnobRadius_, volKnobCenter_.y - perfKnobRadius_, perfKnobRadius_ * 2.0f, perfKnobRadius_ * 2.0f}});
+        boxes.push_back({"PortaKnob", {portaKnobCenter_.x - perfKnobRadius_, portaKnobCenter_.y - perfKnobRadius_, perfKnobRadius_ * 2.0f, perfKnobRadius_ * 2.0f}});
+        boxes.push_back({"PitchWheel", pitchWheelLogicalRect()});
+        boxes.push_back({"ModWheel", modWheelLogicalRect()});
+    } else {
+        const auto vc = compactVolCenter();
+        const auto pc = compactPortaCenter();
+        boxes.push_back({"CompactVol", {vc.x - kCompactKnobRadius, vc.y - kCompactKnobRadius, kCompactKnobRadius * 2.0f, kCompactKnobRadius * 2.0f}});
+        boxes.push_back({"CompactPorta", {pc.x - kCompactKnobRadius, pc.y - kCompactKnobRadius, kCompactKnobRadius * 2.0f, kCompactKnobRadius * 2.0f}});
+        boxes.push_back({"CompactOctDown", compactOctDownRect()});
+        boxes.push_back({"CompactOctUp", compactOctUpRect()});
+        boxes.push_back({"CompactPitch", compactPitchRect()});
+        boxes.push_back({"CompactMod", compactModRect()});
+    }
+
     for (size_t i = 0; i < boxes.size(); ++i) {
         if (!canvas.contains(boxes[i].r)) {
             rep += "Out of canvas: " + boxes[i].name + "\n";

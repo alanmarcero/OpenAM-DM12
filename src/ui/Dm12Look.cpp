@@ -37,18 +37,23 @@ inline float valueNoise(float x, float y) noexcept
     return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
-void renderWoodCheek(juce::Image &img, int x0, int w, bool isRight)
+void renderWoodCheek(juce::Image &img, int x0, int w, bool isRight, suite::UiTheme theme)
 {
     const int h = img.getHeight();
     juce::Image::BitmapData bm(img, juce::Image::BitmapData::readWrite);
     for (int y = 0; y < h; ++y) {
-        const float ny = static_cast<float>(y) / static_cast<float>(h);
+        const float ny = static_cast<float>(y) / static_cast<float>(std::max(1, h));
         for (int dx = 0; dx < w; ++dx) {
             const int x = x0 + dx;
             const float u = static_cast<float>(dx) / static_cast<float>(std::max(1, w - 1));
             const float innerDist = isRight ? u : (1.0f - u);
 
-            // Warm mahogany / cherry-rosewood vertical grain matching DeepMind 12 cheeks
+            if (theme == suite::UiTheme::HighContrast) {
+                const bool border = (dx == 0 || dx == w - 1 || y == 0 || y == h - 1);
+                bm.setPixelColour(x, y, border ? juce::Colour(0xFFFFFFFF) : juce::Colour(0xFF141414));
+                continue;
+            }
+
             const float warp = valueNoise(static_cast<float>(x) * 0.14f, static_cast<float>(y) * 0.012f) * 2.2f;
             const float rings = std::sin((static_cast<float>(dx) * 0.58f + warp * 2.6f)) * 0.5f + 0.5f;
             const float fineGrain = valueNoise(static_cast<float>(x) * 0.7f, static_cast<float>(y) * 0.055f);
@@ -56,10 +61,8 @@ void renderWoodCheek(juce::Image &img, int x0, int w, bool isRight)
 
             const float grain = rings * 0.52f + fineGrain * 0.34f + pore * 0.14f;
 
-            // Cylindrical chamfer lighting across cheek width + top studio specular falloff
             float shade = 0.72f + 0.34f * std::sin(u * 3.14159265f);
             shade *= (1.08f - 0.22f * ny);
-            // Crisp specular edge along inner bezel chamfer
             if (innerDist < 0.14f) {
                 shade *= (0.76f + 1.9f * innerDist);
             }
@@ -67,7 +70,15 @@ void renderWoodCheek(juce::Image &img, int x0, int w, bool isRight)
                 shade *= 0.72f;
             }
 
-            // Deep reddish mahogany palette (#6E221A -> #46130E -> #8C3124)
+            if (theme == suite::UiTheme::DarkGraphite) {
+                const float r = std::clamp((34.0f + grain * 26.0f) * shade, 10.0f, 110.0f);
+                const float g = std::clamp((36.0f + grain * 28.0f) * shade, 10.0f, 115.0f);
+                const float b = std::clamp((42.0f + grain * 32.0f) * shade, 12.0f, 125.0f);
+                bm.setPixelColour(x, y, juce::Colour::fromRGB(
+                    static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b)));
+                continue;
+            }
+
             const float r = std::clamp((78.0f + grain * 66.0f) * shade, 14.0f, 220.0f);
             const float g = std::clamp((22.0f + grain * 23.0f) * shade, 5.0f, 110.0f);
             const float b = std::clamp((17.0f + grain * 15.0f) * shade, 4.0f, 80.0f);
@@ -78,7 +89,7 @@ void renderWoodCheek(juce::Image &img, int x0, int w, bool isRight)
     }
 }
 
-void renderAnodizedMetal(juce::Image &img, int x0, int y0, int w, int h)
+void renderAnodizedMetal(juce::Image &img, int x0, int y0, int w, int h, suite::UiTheme theme)
 {
     juce::Image::BitmapData bm(img, juce::Image::BitmapData::readWrite);
     for (int dy = 0; dy < h; ++dy) {
@@ -87,31 +98,33 @@ void renderAnodizedMetal(juce::Image &img, int x0, int y0, int w, int h)
         const float rowGrain = (static_cast<float>(hash2d(17, y) & 0xFFu) / 255.0f - 0.5f) * 3.8f;
         for (int dx = 0; dx < w; ++dx) {
             const int x = x0 + dx;
+            if (theme == suite::UiTheme::HighContrast) {
+                const uint8_t lum = (y < 38) ? 18 : ((y < 63) ? 8 : ((y >= 242 && y < 274) ? 14 : 6));
+                bm.setPixelColour(x, y, juce::Colour::fromRGB(lum, lum, lum));
+                continue;
+            }
+
             const float micro = (static_cast<float>(hash2d(x, y) & 0xFFu) / 255.0f - 0.5f) * 2.4f;
             const float streak = (valueNoise(static_cast<float>(x) * 0.018f, static_cast<float>(y) * 0.45f) - 0.5f) * 4.5f;
 
-            // Subtle overhead studio light gradient on anodized charcoal-black chassis
-            float base = 31.0f + (1.0f - ny) * 8.0f;
-            // Top chamfer brow (y = 0..38) slightly lighter satin graphite
+            const float themeBias = (theme == suite::UiTheme::DarkGraphite) ? -6.5f : 0.0f;
+            float base = 31.0f + themeBias + (1.0f - ny) * 8.0f;
             if (y < 38) {
                 const float browT = static_cast<float>(y) / 38.0f;
-                base = 44.0f - browT * 10.0f + std::sin(browT * 3.14159f) * 6.0f;
+                base = 44.0f + themeBias - browT * 10.0f + std::sin(browT * 3.14159f) * 6.0f;
             } else if (y < 63) {
-                // Section header strip slightly deeper matte dark
-                base = 24.5f;
+                base = 24.5f + themeBias;
             } else if (y >= 242 && y < 274) {
-                // Angled lower lip carrying OCTAVE / subtitle / VOICES
                 const float lipT = static_cast<float>(y - 242) / 32.0f;
-                base = 25.0f + lipT * 11.0f;
+                base = 25.0f + themeBias + lipT * 11.0f;
             } else if (y >= 274) {
-                // Lower left performance bay surface
-                base = 34.0f - (static_cast<float>(y - 274) / 346.0f) * 9.0f;
+                base = 34.0f + themeBias - (static_cast<float>(y - 274) / static_cast<float>(std::max(1, h - 274))) * 9.0f;
             }
 
-            const float lum = std::clamp(base + rowGrain + streak + micro, 10.0f, 92.0f);
+            const float lum = std::clamp(base + rowGrain + streak + micro, 8.0f, 92.0f);
             const uint8_t cr = static_cast<uint8_t>(lum);
             const uint8_t cg = static_cast<uint8_t>(std::min(255.0f, lum + 1.0f));
-            const uint8_t cb = static_cast<uint8_t>(std::min(255.0f, lum + 3.0f));
+            const uint8_t cb = static_cast<uint8_t>(std::min(255.0f, lum + (theme == suite::UiTheme::DarkGraphite ? 4.0f : 3.0f)));
             bm.setPixelColour(x, y, juce::Colour::fromRGB(cr, cg, cb));
         }
     }
@@ -164,78 +177,79 @@ juce::Font Fonts::makeSemi(float size) const    { return juce::Font(juce::FontOp
 juce::Font Fonts::makeSans(float size) const    { return juce::Font(juce::FontOptions(uiSans).withHeight(size)); }
 juce::Font Fonts::makeMono(float size) const    { return juce::Font(juce::FontOptions(mono).withHeight(size)); }
 
-juce::Image buildChassisBackground()
+juce::Image buildChassisBackground(suite::UiTheme theme, bool compactMode)
 {
-    juce::Image img(juce::Image::ARGB, PANEL_W, PANEL_H, true);
+    const int panelH = compactMode ? PANEL_H_COMPACT : PANEL_H;
+    juce::Image img(juce::Image::ARGB, PANEL_W, panelH, true);
 
-    // 1. Brushed charcoal-black anodized metal chassis
-    renderAnodizedMetal(img, 36, 0, PANEL_W - 72, PANEL_H);
-
-    // 2. Sculpted warm mahogany wood end cheeks
-    renderWoodCheek(img, 0, 38, false);
-    renderWoodCheek(img, PANEL_W - 38, 38, true);
+    renderAnodizedMetal(img, 36, 0, PANEL_W - 72, panelH, theme);
+    renderWoodCheek(img, 0, 38, false, theme);
+    renderWoodCheek(img, PANEL_W - 38, 38, true, theme);
 
     juce::Graphics g(img);
     g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
 
-    // Subtle cheek cast ambient occlusion shadows onto chassis
-    {
+    const bool hc = (theme == suite::UiTheme::HighContrast);
+    const juce::Colour legendCol = hc ? juce::Colour(0xFFFFFFFF) : juce::Colour(0xFFDCE1E8).withAlpha(0.92f);
+    const juce::Colour subLegendCol = hc ? juce::Colour(0xFFEAEAEA) : juce::Colour(0xFFC5CCD6).withAlpha(0.85f);
+    const juce::Colour dividerCol = hc ? juce::Colour(0xFFFFFFFF).withAlpha(0.75f) : juce::Colour(0xFF565B63).withAlpha(0.42f);
+
+    if (!hc) {
         juce::ColourGradient leftAo(juce::Colours::black.withAlpha(0.55f), 38.0f, 0.0f,
                                     juce::Colours::transparentBlack, 52.0f, 0.0f, false);
         g.setGradientFill(leftAo);
-        g.fillRect(38.0f, 0.0f, 14.0f, static_cast<float>(PANEL_H));
+        g.fillRect(38.0f, 0.0f, 14.0f, static_cast<float>(panelH));
 
         juce::ColourGradient rightAo(juce::Colours::black.withAlpha(0.55f), static_cast<float>(PANEL_W - 38), 0.0f,
                                      juce::Colours::transparentBlack, static_cast<float>(PANEL_W - 52), 0.0f, false);
         g.setGradientFill(rightAo);
-        g.fillRect(static_cast<float>(PANEL_W - 52), 0.0f, 14.0f, static_cast<float>(PANEL_H));
+        g.fillRect(static_cast<float>(PANEL_W - 52), 0.0f, 14.0f, static_cast<float>(panelH));
     }
 
-    // Subtle dark outer fasteners on wood cheeks (matching top-down photo)
     for (float fy : {92.0f, 226.0f}) {
-        g.setColour(juce::Colour(0xFF1A0A08));
+        g.setColour(hc ? juce::Colour(0xFFFFFFFF) : juce::Colour(0xFF1A0A08));
         g.fillRoundedRectangle(0.0f, fy, 4.0f, 12.0f, 1.5f);
         g.fillRoundedRectangle(static_cast<float>(PANEL_W - 4), fy, 4.0f, 12.0f, 1.5f);
     }
 
-    // Top specular edge & brow seam at y = 38
-    g.setColour(juce::Colour(0xFF60666F).withAlpha(0.55f));
+    g.setColour(hc ? juce::Colour(0xFFFFFFFF) : juce::Colour(0xFF60666F).withAlpha(0.55f));
     g.drawHorizontalLine(0, 38.0f, static_cast<float>(PANEL_W - 38));
     g.setColour(juce::Colours::black.withAlpha(0.75f));
     g.drawHorizontalLine(37, 38.0f, static_cast<float>(PANEL_W - 38));
-    g.setColour(juce::Colour(0xFF4E535B).withAlpha(0.35f));
+    g.setColour(dividerCol);
     g.drawHorizontalLine(38, 38.0f, static_cast<float>(PANEL_W - 38));
 
-    // Metallic silver "OpenAM-DM12" wordmark centered on top brow
     {
         const auto titleRect = juce::Rectangle<float>(480.0f, 3.0f, 640.0f, 32.0f);
         g.setFont(Fonts::instance().makeDisplay(24.5f));
         g.setColour(juce::Colours::black.withAlpha(0.75f));
         g.drawText("OpenAM-DM12", titleRect.translated(0.0f, 1.8f), juce::Justification::centred);
 
-        juce::ColourGradient silver(juce::Colour(0xFFFAFBFD), 800.0f, 5.0f,
-                                    juce::Colour(0xFF8C96A2), 800.0f, 32.0f, false);
-        silver.addColour(0.45, juce::Colour(0xFFDDE3EC));
-        g.setGradientFill(silver);
-        g.drawText("OpenAM-DM12", titleRect, juce::Justification::centred);
+        if (hc) {
+            g.setColour(juce::Colour(0xFFFFDD00));
+            g.drawText("OpenAM-DM12", titleRect, juce::Justification::centred);
+        } else {
+            juce::ColourGradient silver(juce::Colour(0xFFFAFBFD), 800.0f, 5.0f,
+                                        juce::Colour(0xFF8C96A2), 800.0f, 32.0f, false);
+            silver.addColour(0.45, juce::Colour(0xFFDDE3EC));
+            g.setGradientFill(silver);
+            g.drawText("OpenAM-DM12", titleRect, juce::Justification::centred);
+        }
     }
 
-    // Section divider vertical hairlines (y = 39..240)
     const float dividers[] = {104.0f, 236.0f, 330.0f, 388.0f, 480.0f, 724.0f, 1040.0f, 1088.0f, 1262.0f, 1310.0f, 1358.0f};
-    g.setColour(juce::Colour(0xFF565B63).withAlpha(0.42f));
+    g.setColour(dividerCol);
     for (float dx : dividers) {
         g.drawVerticalLine(static_cast<int>(dx), 40.0f, 240.0f);
     }
-    // Horizontal groove under header band & above lower status lip
-    g.setColour(juce::Colours::black.withAlpha(0.45f));
+    g.setColour(hc ? juce::Colour(0xFFFFFFFF).withAlpha(0.6f) : juce::Colours::black.withAlpha(0.45f));
     g.drawHorizontalLine(62, 40.0f, static_cast<float>(PANEL_W - 40));
     g.drawHorizontalLine(241, 40.0f, static_cast<float>(PANEL_W - 40));
-    g.setColour(juce::Colour(0xFF50555E).withAlpha(0.35f));
+    g.setColour(dividerCol);
     g.drawHorizontalLine(242, 40.0f, static_cast<float>(PANEL_W - 40));
 
-    // Section header silkscreen titles (y = 42..60)
     g.setFont(Fonts::instance().makeSemi(13.5f));
-    g.setColour(juce::Colour(0xFFDCE1E8).withAlpha(0.92f));
+    g.setColour(legendCol);
     struct SecTitle { float x, w; const char *text; };
     const SecTitle titles[] = {
         {104.0f, 132.0f, "ARP / SEQ"},
@@ -252,15 +266,13 @@ juce::Image buildChassisBackground()
         g.drawText(st.text, juce::Rectangle<float>(st.x, 42.0f, st.w, 18.0f), juce::Justification::centred);
     }
 
-    // Center legend above LCD (clean ASCII, zero mojibake)
     g.setFont(Fonts::instance().makeCond(9.5f));
-    g.setColour(juce::Colour(0xFFB3BCC8).withAlpha(0.86f));
+    g.setColour(subLegendCol);
     g.drawText("36-VOICE CLEAN-ROOM  |  FX BYPASSED",
                juce::Rectangle<float>(726.0f, 44.0f, 168.0f, 14.0f), juce::Justification::centred);
 
-    // OSC 1 and OSC 2 sub-brackets (exact hardware look!)
     g.setFont(Fonts::instance().makeCond(9.5f));
-    g.setColour(juce::Colour(0xFFC5CCD6).withAlpha(0.85f));
+    g.setColour(subLegendCol);
     auto drawSubBracket = [&](float x1, float x2, float y, const char *txt) {
         const float mid = 0.5f * (x1 + x2);
         g.drawHorizontalLine(static_cast<int>(y), x1, mid - 18.0f);
@@ -270,12 +282,10 @@ juce::Image buildChassisBackground()
     drawSubBracket(488.0f, 558.0f, 69.0f, "OSC 1");
     drawSubBracket(566.0f, 686.0f, 69.0f, "OSC 2");
 
-    // Left OpenAM emblem
     drawOpenAmEmblem(g, juce::Rectangle<float>(44.0f, 96.0f, 56.0f, 70.0f));
 
-    // Lower status lip silkscreen legends (y = 246..268)
     g.setFont(Fonts::instance().makeCond(10.0f));
-    g.setColour(juce::Colour(0xFFCCD2DA).withAlpha(0.88f));
+    g.setColour(legendCol);
     g.drawText("OCTAVE", juce::Rectangle<float>(46.0f, 250.0f, 48.0f, 14.0f), juce::Justification::centredLeft);
 
     const char *octLabels[5] = {"-2", "-1", "0", "1", "2"};
@@ -286,12 +296,12 @@ juce::Image buildChassisBackground()
     }
 
     g.setFont(Fonts::instance().makeSemi(10.5f));
-    g.setColour(juce::Colour(0xFFD5DCE4).withAlpha(0.85f));
+    g.setColour(legendCol);
     g.drawText("ANALOG 36-VOICE POLYPHONIC SYNTHESIZER",
                juce::Rectangle<float>(620.0f, 249.0f, 360.0f, 16.0f), juce::Justification::centred);
 
     g.setFont(Fonts::instance().makeCond(10.0f));
-    g.setColour(juce::Colour(0xFFCCD2DA).withAlpha(0.88f));
+    g.setColour(legendCol);
     g.drawText("VOICES", juce::Rectangle<float>(1210.0f, 250.0f, 44.0f, 14.0f), juce::Justification::centredRight);
     for (int i = 0; i < 12; ++i) {
         const float lx = 1266.0f + static_cast<float>(i) * 21.0f;
@@ -299,24 +309,42 @@ juce::Image buildChassisBackground()
         g.drawText(juce::String(i + 1), juce::Rectangle<float>(lx - 8.0f, 244.0f, 16.0f, 10.0f), juce::Justification::centred);
     }
 
-    // Overhang lip separating control deck from keyboard deck (y = 272..288)
     {
         juce::ColourGradient lip(juce::Colour(0xFF101215), 0.0f, 272.0f,
                                  juce::Colour(0xFF060708), 0.0f, 288.0f, false);
         g.setGradientFill(lip);
         g.fillRect(38.0f, 272.0f, static_cast<float>(PANEL_W - 76), 16.0f);
-        g.setColour(juce::Colour(0xFF545A63).withAlpha(0.45f));
+        g.setColour(dividerCol);
         g.drawHorizontalLine(272, 38.0f, static_cast<float>(PANEL_W - 38));
+    }
+
+    if (compactMode) {
+        // Sleek compact Rack Performance Strip (y = 288..326) + bottom rail (326..336)
+        g.setColour(hc ? juce::Colour(0xFF0C0C0C) : juce::Colour(0xFF181B20));
+        g.fillRect(38.0f, 288.0f, static_cast<float>(PANEL_W - 76), 38.0f);
+        g.setColour(dividerCol);
+        g.drawHorizontalLine(288, 38.0f, static_cast<float>(PANEL_W - 38));
+        g.drawHorizontalLine(326, 38.0f, static_cast<float>(PANEL_W - 38));
+
+        g.setFont(Fonts::instance().makeCond(9.5f));
+        g.setColour(subLegendCol);
+        g.drawText("RACK PERFORMANCE STRIP  (CLICK KB IN TOOLBAR TO EXPAND 49-KEY KEYBED)",
+                   juce::Rectangle<float>(920.0f, 298.0f, 620.0f, 18.0f), juce::Justification::centredRight);
+
+        juce::ColourGradient bot(juce::Colour(0xFF1A1C1F), 0.0f, 326.0f,
+                                 juce::Colour(0xFF0E1012), 0.0f, 336.0f, false);
+        g.setGradientFill(bot);
+        g.fillRect(38.0f, 326.0f, static_cast<float>(PANEL_W - 76), 10.0f);
+        return img;
     }
 
     // Left performance bay recessed chassis bevel (x = 40..236, y = 288..604)
     {
         g.setColour(juce::Colour(0xFF0A0B0D));
         g.fillRect(236.0f, 288.0f, 4.0f, 320.0f);
-        g.setColour(juce::Colour(0xFF4A4F57).withAlpha(0.35f));
+        g.setColour(dividerCol);
         g.drawVerticalLine(235, 288.0f, 604.0f);
 
-        // Pitch wheel tapered wedge indicator on left of pitch wheel
         juce::Path pitchWedge;
         pitchWedge.startNewSubPath(82.0f, 412.0f);
         pitchWedge.lineTo(86.0f, 412.0f);
@@ -325,22 +353,21 @@ juce::Image buildChassisBackground()
         pitchWedge.lineTo(82.0f, 548.0f);
         pitchWedge.lineTo(83.5f, 480.0f);
         pitchWedge.closeSubPath();
-        g.setColour(juce::Colour(0xFF9EA5AF).withAlpha(0.65f));
+        g.setColour(subLegendCol);
         g.fillPath(pitchWedge);
 
         g.setFont(Fonts::instance().makeCond(9.5f));
-        g.setColour(juce::Colour(0xFFC5CCD4).withAlpha(0.85f));
+        g.setColour(legendCol);
         g.drawText("+", juce::Rectangle<float>(76.0f, 396.0f, 16.0f, 13.0f), juce::Justification::centred);
         g.drawText("-", juce::Rectangle<float>(76.0f, 550.0f, 16.0f, 13.0f), juce::Justification::centred);
 
-        // Mod wheel tapered wedge indicator on right of mod wheel
         juce::Path modWedge;
         modWedge.startNewSubPath(192.0f, 412.0f);
         modWedge.lineTo(197.0f, 412.0f);
         modWedge.lineTo(195.2f, 548.0f);
         modWedge.lineTo(193.8f, 548.0f);
         modWedge.closeSubPath();
-        g.setColour(juce::Colour(0xFF9EA5AF).withAlpha(0.65f));
+        g.setColour(subLegendCol);
         g.fillPath(modWedge);
 
         g.setFont(Fonts::instance().makeCond(8.5f));
@@ -352,17 +379,63 @@ juce::Image buildChassisBackground()
         g.drawText("MOD",   juce::Rectangle<float>(146.0f, 566.0f, 48.0f, 14.0f), juce::Justification::centred);
     }
 
-    // Bottom chassis metal rail below keybed (y = 606..620)
     {
         juce::ColourGradient bot(juce::Colour(0xFF1A1C1F), 0.0f, 606.0f,
                                  juce::Colour(0xFF0E1012), 0.0f, 620.0f, false);
         g.setGradientFill(bot);
         g.fillRect(38.0f, 606.0f, static_cast<float>(PANEL_W - 76), 14.0f);
-        g.setColour(juce::Colour(0xFF454A52).withAlpha(0.4f));
+        g.setColour(dividerCol);
         g.drawHorizontalLine(606, 38.0f, static_cast<float>(PANEL_W - 38));
     }
 
     return img;
+}
+
+void drawCcBadge(juce::Graphics &g, juce::Rectangle<float> anchorTopRight, int ccNum)
+{
+    if (ccNum < 0 || ccNum > 127) {
+        return;
+    }
+    const auto pill = juce::Rectangle<float>(anchorTopRight.getRight() - 23.0f, anchorTopRight.getY() - 2.0f, 24.0f, 10.5f);
+    g.setColour(juce::Colour(0xFF0E171D).withAlpha(0.92f));
+    g.fillRoundedRectangle(pill, 2.5f);
+    g.setColour(juce::Colour(0xFF44D482).withAlpha(0.85f));
+    g.drawRoundedRectangle(pill, 2.5f, 0.75f);
+    g.setFont(Fonts::instance().makeMono(6.8f));
+    g.setColour(juce::Colour(0xFFB7FFD5));
+    g.drawText("C" + juce::String(ccNum), pill, juce::Justification::centred);
+}
+
+void drawCompactWheelBar(juce::Graphics &g, juce::Rectangle<float> bounds,
+                         float posMinus1To1, bool isPitchWheel, bool hovered,
+                         const juce::String &label)
+{
+    const auto lblR = bounds.removeFromLeft(40.0f);
+    g.setFont(Fonts::instance().makeCond(9.5f));
+    g.setColour(juce::Colour(0xFFCDD4DC));
+    g.drawText(label, lblR, juce::Justification::centredLeft);
+
+    const auto track = bounds.reduced(0.0f, 4.0f);
+    g.setColour(juce::Colour(0xFF07080B));
+    g.fillRoundedRectangle(track, 3.0f);
+    g.setColour(hovered ? juce::Colour(0xFFFFB84C) : juce::Colour(0xFF424852));
+    g.drawRoundedRectangle(track, 3.0f, 0.9f);
+
+    const float clamped = std::clamp(posMinus1To1, -1.0f, 1.0f);
+    const float norm = isPitchWheel ? (0.5f + clamped * 0.5f) : std::clamp((clamped + 1.0f) * 0.5f, 0.0f, 1.0f);
+    const float fillW = track.getWidth() - 4.0f;
+    const float handleX = track.getX() + 2.0f + norm * fillW;
+
+    g.setColour(juce::Colour(0xFFFF962B).withAlpha(0.45f));
+    if (isPitchWheel) {
+        const float midX = track.getCentreX();
+        g.fillRect(std::min(midX, handleX), track.getY() + 2.0f, std::abs(handleX - midX), track.getHeight() - 4.0f);
+    } else {
+        g.fillRect(track.getX() + 2.0f, track.getY() + 2.0f, std::max(0.0f, handleX - (track.getX() + 2.0f)), track.getHeight() - 4.0f);
+    }
+
+    g.setColour(juce::Colour(0xFFFFDF94));
+    g.fillRoundedRectangle(handleX - 2.5f, track.getY() + 1.0f, 5.0f, track.getHeight() - 2.0f, 1.5f);
 }
 
 void drawHardwareFader(juce::Graphics &g, juce::Rectangle<float> trackArea,

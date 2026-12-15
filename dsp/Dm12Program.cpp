@@ -3,8 +3,10 @@
 #include "Dm12Program.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace dm12 {
@@ -377,6 +379,20 @@ void Dm12Program::setModSlot(int slot, uint8_t src, uint8_t dst, int depthSigned
     raw[static_cast<size_t>(base + 2)] = static_cast<uint8_t>(std::clamp(depthSigned, -128, 127) + 128);
 }
 
+uint64_t Dm12Program::contentHash() const noexcept
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (uint8_t b : raw) {
+        h ^= b;
+        h *= 1099511628211ULL;
+    }
+    for (uint8_t b : v7Tail) {
+        h ^= b;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 Dm12Program Dm12Program::initProgram()
 {
     Dm12Program p;
@@ -587,6 +603,85 @@ std::string formatParamValue(int offset, uint8_t rawValue)
 
     std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(rawValue));
     return buf;
+}
+
+bool parseParamValue(int offset, const std::string &text, int &outValue)
+{
+    const auto &m = paramMeta(offset);
+    auto trimLower = [](const std::string &s) {
+        size_t a = 0;
+        while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+        size_t b = s.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        std::string r;
+        r.reserve(b - a);
+        for (size_t i = a; i < b; ++i)
+            r.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
+        return r;
+    };
+
+    const std::string low = trimLower(text);
+    if (low.empty()) {
+        return false;
+    }
+
+    // Match against formatted enum/label strings first (for discrete/named parameters)
+    if (!m.isSignedInt8 && (m.maxVal - m.minVal) <= 132) {
+        for (int v = m.minVal; v <= m.maxVal; ++v) {
+            if (trimLower(formatParamValue(offset, static_cast<uint8_t>(v))) == low) {
+                outValue = v;
+                return true;
+            }
+        }
+    }
+
+    if (m.minVal == 0 && m.maxVal == 1) {
+        if (low == "on" || low == "true" || low == "yes" || low == "1") {
+            outValue = 1;
+            return true;
+        }
+        if (low == "off" || low == "false" || low == "no" || low == "0") {
+            outValue = 0;
+            return true;
+        }
+    }
+
+    if (offset >= P_SEQ_STEP1 && offset <= P_SEQ_STEP32 && low == "skip") {
+        outValue = 0;
+        return true;
+    }
+
+    char *endPtr = nullptr;
+    const double parsed = std::strtod(low.c_str(), &endPtr);
+    if (endPtr == low.c_str()) {
+        return false;
+    }
+
+    if (offset == P_ARP_RATE && low.find("bpm") != std::string::npos) {
+        outValue = std::clamp(static_cast<int>(std::lround(parsed)) - 20, m.minVal, m.maxVal);
+        return true;
+    }
+    if (offset == P_TRANSPOSE && low.find("st") != std::string::npos) {
+        outValue = std::clamp(static_cast<int>(std::lround(parsed)) + 128, m.minVal, m.maxVal);
+        return true;
+    }
+    if (offset == P_OSC2_PITCH && low.find("st") != std::string::npos) {
+        const double raw = (parsed < 0.0) ? (128.0 + parsed * (128.0 / 12.0)) : (128.0 + parsed * (127.0 / 12.0));
+        outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
+        return true;
+    }
+    if (offset == P_VCA_LEVEL && low.find("db") != std::string::npos) {
+        const double raw = ((parsed + 18.0) / 24.0) * 255.0;
+        outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
+        return true;
+    }
+    if ((offset == P_SEQ_SWING || offset == P_ARP_SWING) && low.find('%') != std::string::npos) {
+        outValue = std::clamp(static_cast<int>(std::lround(parsed)) - 50, m.minVal, m.maxVal);
+        return true;
+    }
+
+    outValue = std::clamp(static_cast<int>(std::lround(parsed)), m.minVal, m.maxVal);
+    return true;
 }
 
 } // namespace dm12

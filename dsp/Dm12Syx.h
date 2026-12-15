@@ -30,10 +30,16 @@ constexpr size_t SYX_V7_PACKED_BYTES = 280; // 35*8     -> 245 bytes (0..241 par
 // Every 8-byte MIDI group [M, d0..d6] unpacks to 7 raw bytes: raw[i] = d[i] | (((M >> i) & 1) << 7).
 std::vector<uint8_t> pack7Bit(const uint8_t *raw, size_t rawLen);
 bool unpack7Bit(const uint8_t *packed, size_t packedLen, std::vector<uint8_t> &rawOut);
+bool unpack7BitNoAlloc(const uint8_t *packed, size_t packedLen,
+                       uint8_t *rawOut, size_t maxRawLen, size_t &outLen) noexcept;
 
-// Parse a single SysEx message (must start with F0 and end with F7).
+// Zero-allocation real-time parser for a single DeepMind 12 SysEx message (F0..F7).
 // Supports cmd = 0x02 (Single Program Dump) and cmd = 0x04 (Edit Buffer Dump),
 // and both protocol v6 (0x06) and v7 (0x07).
+bool parseSingleSyxMessageNoAlloc(const uint8_t *data, size_t len, Dm12Program &outProgram,
+                                  bool *isEditBufferOut = nullptr) noexcept;
+
+// Convenience wrapper delegating to parseSingleSyxMessageNoAlloc().
 bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProgram,
                            bool *isEditBufferOut = nullptr);
 

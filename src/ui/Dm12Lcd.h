@@ -39,8 +39,9 @@ class Dm12LcdState {
 public:
     LcdPage page = LcdPage::Prog;
     int selectedRow = 0;
-    int modColumn = 2; // 0=SRC, 1=DST, 2=DEP
-    int selectedEnv = 0; // 0=VCA, 1=VCF, 2=MOD
+    int modColumn = 2;          // 0=SRC, 1=DST, 2=DEP
+    int ctrlSeqHeaderFocus = -1; // -1=step bars, 0=ON, 1=LEN, 2=CLK, 3=SLEW, 4=SWING, 5=MODE
+    int selectedEnv = 0;        // 0=VCA, 1=VCF, 2=MOD
     bool envCurvesMode = false;
     juce::String transientBanner;
     double bannerExpireTime = 0.0;
@@ -56,7 +57,14 @@ void drawGraphicLcd(juce::Graphics &g,
                     juce::Rectangle<float> lcdBezelRect,
                     const OpenAmDm12Processor &proc,
                     const Dm12LcdState &state,
-                    const dm12::Telemetry &telem);
+                    const dm12::Telemetry &telem,
+                    bool reducedMotion = false);
+
+// Hit-test the parameter offset under `pos` inside the LCD (returns -1 if none).
+int hitTestLcdParamOffset(juce::Point<float> pos,
+                          juce::Rectangle<float> lcdBezelRect,
+                          const OpenAmDm12Processor &proc,
+                          const Dm12LcdState &state);
 
 // Handle mouse interaction inside the LCD glass area.
 // Returns true if handled. `onOpenBrowser` invoked when user clicks top patch title on PROG screen.
@@ -68,8 +76,13 @@ bool handleLcdMouseDown(juce::Point<float> pos,
                         const std::function<void()> &onOpenBrowser,
                         const std::function<void(int)> &onGlobalAction);
 
+bool handleLcdDoubleClick(juce::Point<float> pos,
+                          juce::Rectangle<float> lcdBezelRect,
+                          Dm12LcdState &state);
+
 bool handleLcdMouseDrag(juce::Point<float> pos,
                         juce::Rectangle<float> lcdBezelRect,
+                        bool rightButtonDown,
                         OpenAmDm12Processor &proc,
                         Dm12LcdState &state);
 

@@ -1,5 +1,5 @@
-# Builds OpenAM-DM12 for Windows (VST3, Standalone .exe), macOS (VST3, AU, Standalone .app; Universal arm64+x86_64),
-# and Linux (VST3, LV2, Standalone). Uploads release archives when a v* tag or GitHub Release is published.
+# Builds OpenAM-DM12 for Windows (VST3, CLAP, Standalone .exe), macOS (VST3, AU, CLAP, Standalone .app; Universal arm64+x86_64),
+# and Linux (VST3, LV2, CLAP, Standalone). Uploads release archives when a v* tag or GitHub Release is published.
 name: build
 
 on:
@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: Target release tag (e.g. v1.0.0)
+        description: Target release tag (e.g. v1.1.0)
         default: ''
   release:
     types: [published]
@@ -66,18 +66,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "OpenAM-DM12 $TAG" --notes "OpenAM-DM12 $TAG release artifacts"
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "OpenAM-DM12 $TAG" --notes "OpenAM-DM12 $TAG release artifacts"
 
   tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build unit tests
+      - name: Build pure C++17 unit tests
         run: cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release && cmake --build build-tests --parallel 4
-      - name: Run SysEx and 36-voice Engine tests
-        run: |
-          ./build-tests/dm12_sysex_tests presets/OpenAM_DM12_Factory.syx
-          ./build-tests/dm12_engine_tests presets/OpenAM_DM12_Factory.syx
+      - name: Run CTest (SysEx and 36-voice Engine tests)
+        run: ctest --test-dir build-tests --output-on-failure
 
   build:
     needs: plan
@@ -108,6 +106,15 @@ jobs:
         shell: bash
         run: cmake --build build --config Release --parallel 4
 
+      - name: Run CTest (Linux / macOS / Windows)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+          else
+            ctest --test-dir build -C Release --output-on-failure
+          fi
+
       - name: Validate VST3 with pluginval (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -137,6 +144,7 @@ jobs:
           $o = "OpenAM-DM12-v$v-Windows"
           New-Item -ItemType Directory -Force $o | Out-Null
           Copy-Item -Recurse "$a/VST3/OpenAM-DM12.vst3" $o/
+          if (Test-Path "$a/CLAP/OpenAM-DM12.clap") { Copy-Item -Recurse "$a/CLAP/OpenAM-DM12.clap" $o/ }
           Copy-Item "$a/Standalone/OpenAM-DM12.exe" $o/
           Copy-Item README.md, LICENSE, fonts/OFL-*.txt $o/
           Compress-Archive -Path $o -DestinationPath "$o.zip"
@@ -159,7 +167,10 @@ jobs:
           o="OpenAM-DM12-v$v-macOS-universal"
           mkdir -p "$o"
           cp -R "$a/VST3/OpenAM-DM12.vst3" "$a/AU/OpenAM-DM12.component" "$a/Standalone/OpenAM-DM12.app" "$o/"
-          for b in "$o"/*.vst3 "$o"/*.component "$o"/*.app; do codesign --force --deep -s - "$b"; done
+          if [ -d "$a/CLAP/OpenAM-DM12.clap" ]; then cp -R "$a/CLAP/OpenAM-DM12.clap" "$o/"; fi
+          for b in "$o"/*.vst3 "$o"/*.component "$o"/*.clap "$o"/*.app; do
+            if [ -e "$b" ]; then codesign --force --deep -s - "$b"; fi
+          done
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           lipo -info "$o/OpenAM-DM12.vst3/Contents/MacOS/OpenAM-DM12"
           ditto -c -k --sequesterRsrc --keepParent "$o" "$o.zip"
@@ -185,6 +196,7 @@ jobs:
           o="OpenAM-DM12-v$v-Linux"
           mkdir -p "$o"
           cp -R "$a/VST3/OpenAM-DM12.vst3" "$a/LV2/OpenAM-DM12.lv2" "$a/Standalone/OpenAM-DM12" "$o/"
+          if [ -e "$a/CLAP/OpenAM-DM12.clap" ]; then cp -R "$a/CLAP/OpenAM-DM12.clap" "$o/"; fi
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           tar -czf "$o.tar.gz" "$o"
 
