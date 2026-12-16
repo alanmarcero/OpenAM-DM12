@@ -26,6 +26,7 @@ add_library(dm12_core STATIC
     dsp/Dm12Syx.cpp
     dsp/Dm12Engine.cpp
 )
+set_target_properties(dm12_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(dm12_core PUBLIC dsp)
 if(MSVC)
     target_compile_options(dm12_core PRIVATE /O2 /W4)
