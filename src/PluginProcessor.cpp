@@ -769,7 +769,13 @@ void OpenAmDm12Processor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
 void OpenAmDm12Processor::releaseResources()
 {
+    reset();
+}
+
+void OpenAmDm12Processor::reset()
+{
     engine_.allNotesOff();
+    safetyLimiter_.reset();
 }
 
 bool OpenAmDm12Processor::isBusesLayoutSupported(const BusesLayout &layouts) const
