@@ -369,6 +369,7 @@ OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
     // 1. Top SuiteToolbar (showPostFx = false for dry 36-voice path; showMacrosToggle = true)
     suite::SuiteToolbar::Callbacks tbCb;
     tbCb.onOpenBrowser = [this]() { openPatchBrowserOverlay(); };
+    tbCb.onImportFiles = [this]() { launchImportFileChooser(); };
     tbCb.onPrevPatch = [this]() {
         processor_.stepProgram(-1);
         panelCanvas_->repaint();
@@ -1059,8 +1060,17 @@ void OpenAmDm12Editor::handleGlobalOrWriteAction(int actionId)
         case 3:
             processor_.setOctaveShiftFromUi(processor_.getOctaveShift() >= 2 ? -2 : processor_.getOctaveShift() + 1);
             break;
+        case 7: {
+            processor_.setGlobalTranspose(processor_.getGlobalTranspose() + 1);
+            const int gt = processor_.getGlobalTranspose();
+            lcdState_.showBanner("TRANSPOSE: " + juce::String(gt > 0 ? "+" : "") + juce::String(gt) + " st");
+            break;
+        }
         case 4:
             setPresetBrowserVisible(true);
+            break;
+        case 8:
+            launchImportFileChooser();
             break;
         case 5:
             processor_.rescanUserBanks();
@@ -2530,10 +2540,14 @@ void OpenAmDm12Editor::filesDropped(const juce::StringArray &files, int, int)
     }
     if (!bankPaths.isEmpty()) {
         juce::String msg;
-        processor_.importSyxOrZipFiles(bankPaths, msg);
+        const int imported = processor_.importSyxOrZipFiles(bankPaths, msg);
         lcdState_.showBanner(msg, 3.5);
         if (browserOverlay_ != nullptr) {
             browserOverlay_->reload();
+            if (imported > 0) {
+                browserOverlay_->selectBankById(processor_.getBankId(processor_.getCurrentBankIndex()));
+            }
+            browserOverlay_->setCurrentPatchUri(processor_.currentPatchUri(), processor_.isProgramModified());
         }
     } else if (tuningBanner.isNotEmpty()) {
         lcdState_.showBanner(tuningBanner, 3.5);

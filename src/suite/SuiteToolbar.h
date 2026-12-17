@@ -57,6 +57,7 @@ public:
     struct Callbacks
     {
         std::function<void()> onOpenBrowser;
+        std::function<void()> onImportFiles;
         std::function<void()> onPrevPatch;
         std::function<void()> onNextPatch;
         std::function<void()> onUndo;
@@ -90,8 +91,10 @@ public:
         };
 
         styleBtn(prevBtn_, "Previous Patch", "Load previous patch");
-        styleBtn(patchBtn_, "Patch Browser", "Open Patch & Bank Browser");
+        styleBtn(patchBtn_, "Patch Browser", "Open Patch & Bank Browser (or drop .syx / .zip banks anywhere)");
         styleBtn(nextBtn_, "Next Patch", "Load next patch");
+        if (cb_.onImportFiles)
+            styleBtn(importBtn_, "Import Bank", "Import .syx / .zip preset bank or .scl / .kbm / .tun microtuning file");
         styleBtn(undoBtn_, "Undo", "Undo (Cmd/Ctrl+Z)");
         styleBtn(redoBtn_, "Redo", "Redo (Cmd/Ctrl+Shift+Z)");
         styleBtn(abABtn_, "Slot A", "Switch to Compare Slot A");
@@ -150,6 +153,7 @@ public:
         prevBtn_.onClick = [this]() { if (cb_.onPrevPatch) cb_.onPrevPatch(); };
         patchBtn_.onClick = [this]() { if (cb_.onOpenBrowser) cb_.onOpenBrowser(); };
         nextBtn_.onClick = [this]() { if (cb_.onNextPatch) cb_.onNextPatch(); };
+        importBtn_.onClick = [this]() { if (cb_.onImportFiles) cb_.onImportFiles(); };
         undoBtn_.onClick = [this]() { if (cb_.onUndo) cb_.onUndo(); };
         redoBtn_.onClick = [this]() { if (cb_.onRedo) cb_.onRedo(); };
         abABtn_.onClick = [this]() { if (cb_.onSelectAb) cb_.onSelectAb(0); };
@@ -328,6 +332,10 @@ public:
         patchBtn_.setBounds(r.removeFromLeft(patchW));
         r.removeFromLeft(2);
         nextBtn_.setBounds(r.removeFromLeft(22));
+        if (cb_.onImportFiles) {
+            r.removeFromLeft(gap);
+            importBtn_.setBounds(r.removeFromLeft(52));
+        }
         r.removeFromLeft(gap * 2);
 
         // Undo / Redo
@@ -405,6 +413,7 @@ private:
         applyBtn(prevBtn_, false);
         applyBtn(patchBtn_, false);
         applyBtn(nextBtn_, false);
+        applyBtn(importBtn_, false);
         applyBtn(undoBtn_, false);
         applyBtn(redoBtn_, false);
         applyBtn(abABtn_, abActive_ == 0);
@@ -432,7 +441,7 @@ private:
     bool showKbToggle_ = true;
     bool showMacrosToggle_ = false;
 
-    juce::TextButton prevBtn_{"<"}, patchBtn_{"Init  v"}, nextBtn_{">"};
+    juce::TextButton prevBtn_{"<"}, patchBtn_{"Init  v"}, nextBtn_{">"}, importBtn_{"Import"};
     juce::TextButton undoBtn_{"<-"}, redoBtn_{"->"};
     juce::TextButton abABtn_{"A"}, abBBtn_{"B"}, abCopyBtn_{"A>B"};
     juce::TextButton panicBtn_{"PANIC"};
@@ -489,7 +498,7 @@ public:
 
     void clearInfo()
     {
-        setInfo({}, {}, -1, false, false, "Hover any control for live value, MIDI CC, and help. Right-click or Alt-click for Lock / CC / Value.");
+        setInfo({}, {}, -1, false, false, kDefaultHint);
     }
 
     void paint(juce::Graphics &g) override
@@ -523,10 +532,12 @@ public:
     }
 
 private:
+    static constexpr const char *kDefaultHint =
+        "Hover any control for live value, MIDI CC, and help. Right-click or Alt-click for Lock / CC / Value. Drop .syx/.zip banks to import.";
     ToolbarTheme theme_;
     juce::String name_;
     juce::String value_;
-    juce::String desc_{"Hover any control for live value, MIDI CC, and help. Right-click or Alt-click for Lock / CC / Value."};
+    juce::String desc_{kDefaultHint};
     int cc_ = -1;
     bool locked_ = false;
     bool learning_ = false;

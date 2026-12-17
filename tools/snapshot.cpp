@@ -97,9 +97,11 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     proc.setUserBanksFolderForTesting(tmpDir.getChildFile("UserBanks"));
     proc.prepareToPlay(48000.0, 256);
 
-    // 1. Factory bank loaded (128 clean-room patches)
-    check(proc.getNumBanks() >= 1, "Expected embedded factory bank");
-    check(proc.getBankSize(0) == 128, "Factory bank must contain 128 patches");
+    // 1. Bundled factory banks loaded (3 x 128 = 384 slots)
+    check(proc.getNumBanks() == 3, "Expected 3 embedded factory banks");
+    for (int b = 0; b < 3; ++b) {
+        check(proc.getBankSize(b) == 128, "Factory bank " + juce::String(b) + " must contain 128 patches");
+    }
 
     auto ed = std::make_unique<OpenAmDm12Editor>(proc);
 
@@ -143,9 +145,10 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
         juce::String expMsg;
         check(proc.exportCurrentBankSyx(dropFile, expMsg), "Export bank for drag-drop test failed: " + expMsg);
     }
+    const int banksBeforeDrop = proc.getNumBanks();
     check(ed->isInterestedInFileDrag({dropFile.getFullPathName()}), "Editor must accept .syx drag");
     ed->filesDropped({dropFile.getFullPathName()}, 400, 200);
-    check(proc.getNumBanks() >= 2, "Dropping .syx file must register imported user bank");
+    check(proc.getNumBanks() == banksBeforeDrop + 1, "Dropping .syx file must register imported user bank");
 
     const auto sclFile = tmpDir.getChildFile("just.scl");
     sclFile.replaceWithText("! just.scl\n5-limit Just\n 12\n!\n 16/15\n 9/8\n 6/5\n 5/4\n 4/3\n 45/32\n 3/2\n 8/5\n 5/3\n 9/5\n 15/8\n 2/1\n");

@@ -798,6 +798,446 @@ void testDspRegressions()
     }
 }
 
+double goertzelMag(const std::vector<float> &sig, double freqHz, double sr)
+{
+    const double w = 2.0 * 3.14159265358979323846 * freqHz / sr;
+    const double c = 2.0 * std::cos(w);
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+    for (float x : sig) {
+        s0 = static_cast<double>(x) + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return std::sqrt(std::max(0.0, s1 * s1 + s2 * s2 - c * s1 * s2));
+}
+
+void testParityAndAnalogRefinements()
+{
+    // 1. Arp held-note count > 32 must not overflow rebuildArpSequence() or truncate in rebuildArpHeldFromPhysicalKeys()
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_ARP_ON, 1);
+        p.set(P_ARP_MODE, 0);
+        p.set(P_ARP_OCTAVES, 0);
+        p.set(P_ARP_RATE, 255);
+        p.set(P_ARP_CLOCK, 12);
+        eng.loadProgram(p);
+        for (int k = 20; k < 68; ++k) eng.noteOn(k, 0.8f);
+        const auto st48 = renderSamples(eng, 2048);
+        for (int k = 67; k >= 58; --k) eng.noteOff(k);
+        const auto st38 = renderSamples(eng, 2048);
+        check(st48.allFinite && st38.allFinite && eng.telemetry().arpRunning,
+              "Arp with 48 held notes (and 38 after release) must stay finite and running");
+    }
+
+    // 2. pitchBendHeldOnly_ latches last pitch bend on release (pitch + MSRC_PITCH_BEND) until retriggered
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        eng.setVintageDrift(0.0f);
+        eng.setPitchBendHeldOnly(true);
+        auto p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_VCF_FREQ, 160);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VOICE_DRIFT, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_ENV1_R, 210);
+        p.setPitchBendUp(12);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        eng.setPitchWheel(1.0f);
+        (void)renderSamples(eng, 8192);
+        eng.noteOff(60);
+        eng.setPitchWheel(0.0f);
+        (void)renderSamples(eng, 4096);
+        std::vector<float> relBuf;
+        (void)renderSamples(eng, 8192, &relBuf);
+        const double magC5 = goertzelMag(relBuf, 523.251, 48000.0);
+        const double magC4 = goertzelMag(relBuf, 261.626, 48000.0);
+        check(magC5 > magC4 * 5.0,
+              "Held pitch-bend mode must latch bent C5 across release (C5=" + std::to_string(magC5) + " C4=" + std::to_string(magC4) + ")");
+        eng.noteOn(60, 1.0f);
+        std::vector<float> retrigBuf;
+        (void)renderSamples(eng, 8192, &retrigBuf);
+        const double rC4 = goertzelMag(retrigBuf, 261.626, 48000.0);
+        const double rC5 = goertzelMag(retrigBuf, 523.251, 48000.0);
+        check(rC4 > rC5 * 1.5,
+              "Retriggered note in Held pitch-bend mode must use current unbent wheel (C4="
+              + std::to_string(rC4) + " C5=" + std::to_string(rC5) + ")");
+
+        // MSRC_PITCH_BEND must also stay latched on release in Held mode vs dropping in All mode
+        auto measureModRelHf = [](bool heldOnly) {
+            Dm12Engine e;
+            e.prepare(48000.0, 256);
+            e.setPitchBendHeldOnly(heldOnly);
+            auto mp = Dm12Program::initProgram();
+            mp.set(P_OSC1_SAW_EN, 1);
+            mp.set(P_OSC2_LEVEL, 0);
+            mp.set(P_VCF_FREQ, 40);
+            mp.set(P_VCF_ENV_DEPTH, 0);
+            mp.set(P_ENV1_A, 0);
+            mp.set(P_ENV1_S, 255);
+            mp.set(P_ENV1_R, 220);
+            mp.setModSlot(0, MSRC_PITCH_BEND, MDST_VCF_FREQ, 127);
+            e.loadProgram(mp);
+            e.noteOn(48, 1.0f);
+            e.setPitchWheel(1.0f);
+            (void)renderSamples(e, 8192);
+            e.noteOff(48);
+            e.setPitchWheel(0.0f);
+            (void)renderSamples(e, 4096);
+            std::vector<float> buf;
+            (void)renderSamples(e, 4096, &buf);
+            return highFreqEnergy(buf);
+        };
+        check(measureModRelHf(true) > measureModRelHf(false) * 2.0,
+              "MSRC_PITCH_BEND must retain latched bend on release in Held mode");
+    }
+
+    // 3. driftPitch has no step jump across drift phase wraps (1.5 s at max drift rate)
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_VCF_FREQ, 110);
+        p.set(P_VCF_RES, 0);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VOICE_DRIFT, 255);
+        p.set(P_PARAM_DRIFT, 255);
+        p.set(P_DRIFT_RATE, 255);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(69, 1.0f);
+        (void)renderSamples(eng, 2048);
+        std::vector<float> buf;
+        const auto st = renderSamples(eng, 72000, &buf);
+        double maxFreqJump = 0.0;
+        double prevHz = -1.0;
+        constexpr int kWin = 1024;
+        for (int off = 0; off + kWin <= static_cast<int>(buf.size()); off += kWin) {
+            int crossings = 0;
+            int firstIdx = -1, lastIdx = -1;
+            for (int i = off + 1; i < off + kWin; ++i) {
+                if (buf[static_cast<size_t>(i - 1)] <= 0.0f && buf[static_cast<size_t>(i)] > 0.0f) {
+                    if (firstIdx < 0) firstIdx = i;
+                    lastIdx = i;
+                    ++crossings;
+                }
+            }
+            if (crossings >= 2) {
+                const double hz = 48000.0 * static_cast<double>(crossings - 1) / static_cast<double>(lastIdx - firstIdx);
+                if (prevHz > 0.0) maxFreqJump = std::max(maxFreqJump, std::abs(hz - prevHz));
+                prevHz = hz;
+            }
+        }
+        check(st.allFinite && maxFreqJump < 2.5,
+              "Voice drift must stay continuous across phase wraps (maxJumpHz=" + std::to_string(maxFreqJump) + ")");
+    }
+
+    // 4. 32 distinct preset arp patterns (vel/gate/rest/tie, variable length) & unaliased User 1..32 slots
+    {
+        bool hasNon16 = false, hasTie = false, hasRest = false, allValid = true, allUnique = true;
+        for (int i = 0; i < NUM_ARP_PATTERNS; ++i) {
+            const auto &pat = Dm12Engine::presetArpPattern(i);
+            if (pat.length < 1 || pat.length > MAX_ARP_PATTERN_STEPS) allValid = false;
+            if (pat.length != 16) hasNon16 = true;
+            bool hasTrig = false;
+            for (int s = 0; s < pat.length; ++s) {
+                const auto st = pat.steps[static_cast<size_t>(s)];
+                const bool isTie = (st.gate == ARP_GATE_TIE);
+                const bool isRest = (!isTie && (st.gate == ARP_GATE_REST || st.velocity == 0));
+                hasTie = hasTie || isTie;
+                hasRest = hasRest || isRest;
+                hasTrig = hasTrig || (!isTie && !isRest);
+            }
+            if (!hasTrig) allValid = false;
+            for (int j = i + 1; j < NUM_ARP_PATTERNS; ++j) {
+                const auto &other = Dm12Engine::presetArpPattern(j);
+                if (pat.length != other.length) continue;
+                bool same = true;
+                for (int s = 0; s < pat.length; ++s) {
+                    if (pat.steps[static_cast<size_t>(s)].velocity != other.steps[static_cast<size_t>(s)].velocity
+                        || pat.steps[static_cast<size_t>(s)].gate != other.steps[static_cast<size_t>(s)].gate) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) allUnique = false;
+            }
+        }
+        check(allValid && allUnique && hasNon16 && hasTie && hasRest,
+              "All 32 preset arp patterns must be valid, distinct, and cover variable length, rests, and ties");
+
+        auto countArpNoteOns = [](int patIdx, const ArpPattern *customUser0) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            if (customUser0 != nullptr) eng.setUserArpPattern(0, *customUser0);
+            int count = 0;
+            eng.setMidiOutCallback([](void *ctx, const MidiOutNoteEvent &ev) noexcept {
+                if (ev.isNoteOn) ++(*static_cast<int *>(ctx));
+            }, &count);
+            auto p = Dm12Program::initProgram();
+            p.set(P_ARP_ON, 1);
+            p.set(P_ARP_RATE, 220); // 240 BPM -> 1/16 = 0.0625 s = 3000 samples
+            p.set(P_ARP_CLOCK, 9);
+            p.set(P_ARP_PATTERN, static_cast<uint8_t>(patIdx));
+            eng.loadProgram(p);
+            eng.noteOn(60, 0.8f);
+            eng.noteOn(64, 0.8f);
+            (void)renderSamples(eng, 24000); // ~8 steps
+            return count;
+        };
+        const int preset2 = countArpNoteOns(2, nullptr);
+        const int user2Default = countArpNoteOns(34, nullptr);
+        check(user2Default > preset2,
+              "User 2 (34) must not alias onto Preset 2 (2) (preset2=" + std::to_string(preset2) + " user2=" + std::to_string(user2Default) + ")");
+
+        ArpPattern tiePat{};
+        tiePat.length = 3;
+        tiePat.steps[0] = {120, 100};
+        tiePat.steps[1] = {100, ARP_GATE_TIE};
+        tiePat.steps[2] = {0, ARP_GATE_REST};
+        const int user1Tie = countArpNoteOns(33, &tiePat);
+        const int preset1WithUser1 = countArpNoteOns(1, &tiePat);
+        check(user1Tie >= 2 && user1Tie <= 4 && preset1WithUser1 >= 7,
+              "User 1 tie+rest 3-step pattern must fire once per 3 steps without affecting Preset 1 (u1="
+              + std::to_string(user1Tie) + " p1=" + std::to_string(preset1WithUser1) + ")");
+    }
+
+    // 5. MSRC_VOICE_NUM scales by active polyphony cap; POLY_UNI12 is mono when capped to 12
+    {
+        auto measureVoice3Hf = [](int polyCap) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            eng.setPolyphonyLimit(polyCap);
+            auto p = Dm12Program::initProgram();
+            p.set(P_POLY_MODE, POLY_36);
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 40);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_ENV1_R, 0);
+            p.setModSlot(0, MSRC_VOICE_NUM, MDST_VCF_FREQ, 127);
+            eng.loadProgram(p);
+            eng.noteOn(48, 1.0f);
+            eng.noteOn(50, 1.0f);
+            eng.noteOn(52, 1.0f);
+            eng.noteOn(53, 1.0f); // slot 3
+            (void)renderSamples(eng, 512);
+            eng.noteOff(48);
+            eng.noteOff(50);
+            eng.noteOff(52);
+            (void)renderSamples(eng, 4096);
+            std::vector<float> buf;
+            (void)renderSamples(eng, 2048, &buf);
+            return highFreqEnergy(buf);
+        };
+        check(measureVoice3Hf(4) > measureVoice3Hf(0) * 3.0,
+              "MSRC_VOICE_NUM must normalize to active polyphony cap");
+
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        eng.setPolyphonyLimit(12);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_UNI12);
+        p.set(P_UNISON_DETUNE, 0);
+        p.set(P_VOICE_DRIFT, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_ENV1_R, 0);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        eng.noteOn(64, 1.0f);
+        (void)renderSamples(eng, 1024);
+        check(eng.activeVoiceCount() == 12, "POLY_UNI12 capped at 12 must hold 12 mono voices");
+        eng.noteOff(64);
+        std::vector<float> recBuf;
+        (void)renderSamples(eng, 4096, &recBuf);
+        check(eng.activeVoiceCount() == 12 && goertzelMag(recBuf, 261.626, 48000.0) > goertzelMag(recBuf, 329.628, 48000.0) * 2.0,
+              "POLY_UNI12 capped at 12 must recover held lower key C4 on note-off of E4");
+    }
+
+    // 6. Global transpose persists across loadProgram, stacks with P_TRANSPOSE, and clamps to [-48, 48]
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        eng.setGlobalTranspose(99);
+        check(eng.globalTranspose() == 48, "Global transpose must clamp to +48");
+        eng.setGlobalTranspose(-99);
+        check(eng.globalTranspose() == -48, "Global transpose must clamp to -48");
+        eng.setGlobalTranspose(12);
+        auto p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_VCF_FREQ, 160);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VOICE_DRIFT, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.setTransposeSemitones(-5); // +12 - 5 = +7 st (C4 -> G4 = 392.0 Hz)
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        std::vector<float> buf;
+        (void)renderSamples(eng, 8192, &buf);
+        check(goertzelMag(buf, 391.995, 48000.0) > goertzelMag(buf, 261.626, 48000.0) * 5.0,
+              "Global transpose (+12) + program transpose (-5) must shift C4 to G4");
+    }
+
+    // 7. Shared 2-pole OTA tap self-oscillates & switches mid-note without reset dropout; VCA/OTA compresses hot drive
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 0);
+        p.set(P_OSC1_PULSE_EN, 0);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_NOISE_LEVEL, 0);
+        p.set(P_VCF_2POLE, 1);
+        p.set(P_VCF_FREQ, 140);
+        p.set(P_VCF_RES, 255);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        const auto st2p = renderSamples(eng, 16000);
+        check(st2p.allFinite && st2p.rmsL > 0.01, "Shared 2-pole OTA tap must self-oscillate at max resonance");
+        eng.setParam(P_VCF_2POLE, 0);
+        const auto stSwitch = renderSamples(eng, 256);
+        check(stSwitch.allFinite && stSwitch.rmsL > 0.02, "Mid-note 2-pole -> 4-pole switch must stay smooth without dropping out");
+
+        auto driveRms = [](uint8_t osc2Lvl) {
+            Dm12Engine e;
+            e.prepare(48000.0, 256);
+            e.setBuiltInSoftClip(false);
+            auto dp = Dm12Program::initProgram();
+            dp.set(P_OSC1_SAW_EN, 0);
+            dp.set(P_OSC2_LEVEL, osc2Lvl);
+            dp.set(P_VCF_FREQ, 220);
+            dp.set(P_VCF_RES, 0);
+            dp.set(P_VCF_ENV_DEPTH, 0);
+            dp.set(P_ENV1_A, 0);
+            dp.set(P_ENV1_S, 255);
+            e.loadProgram(dp);
+            e.noteOn(48, 1.0f);
+            (void)renderSamples(e, 2048);
+            return renderSamples(e, 4096).rmsL;
+        };
+        const double ratio = driveRms(240) / std::max(driveRms(40), 1e-9);
+        check(ratio > 3.0 && ratio < 5.6,
+              "OTA VCF + VCA must soft-compress hot input sublinearly (6x drive ratio=" + std::to_string(ratio) + ")");
+    }
+
+    // 8. Calibrated LFO rate (0.041..65.4 Hz, modulated up to 1280 Hz), delay (6.59 s), and envelope (0.5 ms..32 s)
+    {
+        auto countLfoWraps = [](uint8_t rateRaw, bool modUp) {
+            Dm12Engine e;
+            e.prepare(48000.0, 64);
+            auto p = Dm12Program::initProgram();
+            p.set(P_LFO1_RATE, rateRaw);
+            p.set(P_LFO1_DELAY, 0);
+            p.set(P_LFO1_MONO_MODE, 1); // Mono -> telemetry().lfo1Phase tracks globalLfo1_
+            if (modUp) {
+                p.setModSlot(0, MSRC_MOD_WHEEL, MDST_LFO1_RATE, 127);
+            }
+            e.loadProgram(p);
+            e.setModWheel(modUp ? 1.0f : 0.0f);
+            e.noteOn(60, 1.0f);
+            float prev = 0.0f;
+            int wraps = 0;
+            std::vector<float> l(8), r(8);
+            for (int b = 0; b < 6000; ++b) { // 48000 samples = 1.0 s (6 kHz stride avoids aliasing 1280 Hz phase)
+                e.render(l.data(), r.data(), 8);
+                const float ph = e.telemetry().lfo1Phase;
+                if (ph < prev - 0.5f) ++wraps;
+                prev = ph;
+            }
+            return std::pair<int, float>{wraps, prev};
+        };
+        const auto lo = countLfoWraps(0, false);
+        const auto hi = countLfoWraps(255, false);
+        const auto mod = countLfoWraps(255, true);
+        check(lo.first == 0 && lo.second > 0.03f && lo.second < 0.055f,
+              "LFO rate=0 must advance at ~0.041 Hz (1s phase=" + std::to_string(lo.second) + ")");
+        check(hi.first >= 64 && hi.first <= 67,
+              "LFO rate=255 must run at ~65.4 Hz (wraps=" + std::to_string(hi.first) + ")");
+        check(mod.first >= 1200 && mod.first <= 1290,
+              "Modulated LFO rate above 255 must cap near 1280 Hz (wraps=" + std::to_string(mod.first) + ")");
+
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_ENV1_A, 255);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        (void)renderSamples(eng, 48000 * 16); // 16 s of 32 s attack
+        const float midA = eng.telemetry().env1Level;
+        check(midA > 0.45f && midA < 0.55f,
+              "Max attack (255) must reach ~0.5 at 16 s for 32 s max (got " + std::to_string(midA) + ")");
+
+        // Min attack (0) reaches >= 0.9 within 1 ms (0.5 ms target)
+        eng.reset();
+        p.set(P_ENV1_A, 0);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        (void)renderSamples(eng, 48);
+        check(eng.telemetry().env1Level >= 0.9f,
+              "Min attack (0) must reach >= 0.9 within 1 ms (got " + std::to_string(eng.telemetry().env1Level) + ")");
+
+        // LFO delay max (~6.59 s)
+        eng.reset();
+        p = Dm12Program::initProgram();
+        p.set(P_LFO1_SHAPE, LFO_SQUARE);
+        p.set(P_LFO1_RATE, 0);
+        p.set(P_LFO1_DELAY, 255);
+        p.set(P_LFO1_KEY_SYNC, 1);
+        p.set(P_LFO1_MONO_MODE, 0); // voice LFO fades from 0 on key-on
+        p.set(P_VCF_FREQ, 40);
+        p.set(P_VCF_LFO_DEPTH, 255);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(48, 1.0f);
+        std::vector<float> earlyDelay, lateDelay;
+        (void)renderSamples(eng, 4800, &earlyDelay);
+        (void)renderSamples(eng, 48000 * 6);
+        (void)renderSamples(eng, 4800, &lateDelay);
+        check(highFreqEnergy(lateDelay) > highFreqEnergy(earlyDelay) * 2.0,
+              "LFO delay=255 must fade modulation in across its ~6.59 s ramp");
+
+        // Sustain slope up vs down vs flat
+        auto measureSustain = [](uint8_t sCurve) {
+            Dm12Engine e;
+            e.prepare(48000.0, 256);
+            auto sp = Dm12Program::initProgram();
+            sp.set(P_ENV1_A, 0);
+            sp.set(P_ENV1_D, 0);
+            sp.set(P_ENV1_S, 128);
+            sp.set(P_ENV1_S_CURVE, sCurve);
+            e.loadProgram(sp);
+            e.noteOn(60, 1.0f);
+            (void)renderSamples(e, 48000 * 2);
+            return e.telemetry().env1Level;
+        };
+        const float sDown = measureSustain(40);
+        const float sFlat = measureSustain(128);
+        const float sUp = measureSustain(216);
+        check(sDown < 0.45f && std::abs(sFlat - 0.502f) < 0.02f && sUp > 0.55f,
+              "Sustain curve must slope down/flat/up (" + std::to_string(sDown) + "/" + std::to_string(sFlat) + "/" + std::to_string(sUp) + ")");
+    }
+}
+
 void testRenderRealSyxBank(const std::string &path)
 {
     std::ifstream ifs(path, std::ios::binary);
@@ -851,6 +1291,7 @@ int main(int argc, char **argv)
     testModMatrixMetaModSeqAndArp();
     testPhase1BugFixesAndPhase2Features();
     testDspRegressions();
+    testParityAndAnalogRefinements();
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);

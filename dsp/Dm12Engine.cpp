@@ -13,6 +13,10 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr int kCtrlRateStride = 8; // Mod matrix & envelope/LFO control stride
+constexpr float kOtaVt = 1.8f;
+constexpr float kInvOtaVt = 1.0f / kOtaVt;
+constexpr float kVcaHeadroom = 2.0f;
+constexpr float kInvVcaHeadroom = 1.0f / kVcaHeadroom;
 
 inline uint32_t xorshift32(uint32_t &state) noexcept
 {
@@ -53,6 +57,24 @@ inline float flushDenormal(float x) noexcept
     return (std::abs(x) < 1e-24f) ? 0.0f : x;
 }
 
+inline float wrapUnit(float phase) noexcept
+{
+    return phase - std::floor(phase);
+}
+
+// Implicit trapezoidal 1-pole OTA integrator: w + g * tanh(w) = (x - state) / Vt
+inline float solveOtaStage(float x, float &state, float g) noexcept
+{
+    const float d = (x - state) * kInvOtaVt;
+    float w = d / (1.0f + g);
+    w -= (w + g * fastTanh(w) - d) / (1.0f + g * fastTanhDeriv(w));
+    w -= (w + g * fastTanh(w) - d) / (1.0f + g * fastTanhDeriv(w));
+    const float v = g * kOtaVt * fastTanh(w);
+    const float y = state + v;
+    state = y + v;
+    return y;
+}
+
 inline float midiNoteToHz(float midiNote) noexcept
 {
     return 440.0f * std::exp2((midiNote - 69.0f) * (1.0f / 12.0f));
@@ -64,10 +86,13 @@ inline float envTimeSec(float norm01, float minSec, float maxSec) noexcept
     return minSec * std::pow(maxSec / minSec, c);
 }
 
-inline float lfoRateHz(float norm01) noexcept
+// DeepMind 12 manual: 0..255 maps 0.041..65.4 Hz; mod matrix can push up to 1280 Hz
+inline float lfoRateHz(float norm, float maxHz) noexcept
 {
-    const float c = std::clamp(norm01, 0.0f, 1.0f);
-    return 0.02f * std::pow(1400.0f, c);
+    constexpr float kMinHz = 0.041f;
+    constexpr float kFaderMaxHz = 65.4f;
+    const float c = std::clamp(norm, 0.0f, 2.0f);
+    return std::min(kMinHz * std::pow(kFaderMaxHz / kMinHz, c), maxHz);
 }
 
 inline float oscRangeSemitones(uint8_t range) noexcept
@@ -100,22 +125,67 @@ inline float portaFixedOffsetSemitones(int mode) noexcept
     }
 }
 
-constexpr uint16_t kArpPresetPatterns[32] = {
-    0xFFFF, 0xAAAA, 0xEEEE, 0xD6B5, 0xB5D6, 0xF7BD, 0xDB6D, 0x9249,
-    0xEEAA, 0xF5F5, 0xEAEA, 0xDFDF, 0xABAB, 0xD555, 0xB6DB, 0xEE77,
-    0xF99F, 0xCFCF, 0xE7E7, 0xB3B3, 0xDD77, 0xF3CF, 0xAEEF, 0xEDB7,
-    0xF6F6, 0xE5E5, 0xD9D9, 0xC7C7, 0xB9B9, 0xA7A7, 0x9F9F, 0x7FFF
-};
-
-inline bool arpPatternStepActive(int patternIdx, int stepPos) noexcept
+constexpr ArpStep parseArpStep(char ch) noexcept
 {
-    if (patternIdx <= 0) {
-        return true;
+    switch (ch) {
+        case '.': return {0, ARP_GATE_REST};
+        case '-': return {100, ARP_GATE_TIE};
+        case 's': return {88, 55};
+        case 'g': return {52, 65};
+        case 'X': return {127, 110};
+        case 'l': return {96, 150};
+        default:  return {100, 100};
     }
-    const int idx = (patternIdx - 1) & 31;
-    const uint16_t mask = kArpPresetPatterns[idx];
-    return ((mask >> (15 - (stepPos & 15))) & 1u) != 0;
 }
+
+template <size_t N>
+constexpr ArpPattern makeArpPattern(const char (&spec)[N]) noexcept
+{
+    static_assert(N >= 2 && N <= MAX_ARP_PATTERN_STEPS + 1, "Arp pattern must be 1..32 steps");
+    ArpPattern pat{};
+    pat.length = static_cast<uint8_t>(N - 1);
+    for (size_t i = 0; i < N - 1; ++i) {
+        pat.steps[i] = parseArpStep(spec[i]);
+    }
+    return pat;
+}
+
+// Clean-room 32 preset patterns using the manual's 1..32-step vel/gate/rest/tie model
+// (the manual does not publish factory Preset 1..32 step grids).
+constexpr std::array<ArpPattern, NUM_ARP_PATTERNS> kArpPresetPatterns = {{
+    makeArpPattern("XxxxgxxsXxxxgxxs"),
+    makeArpPattern("X.x.x.x.X.x.x.x."),
+    makeArpPattern("X..sX..sX..sX.gs"),
+    makeArpPattern("X-s.X.gsX-s.gxs."),
+    makeArpPattern("X.sX.gs.X.sX.g.s"),
+    makeArpPattern("XxsXxsXsXxsXxsXs"),
+    makeArpPattern("X-..x-..X.s.x-s."),
+    makeArpPattern("X..x..x.X..x..x."),
+    makeArpPattern("Xxx.Xxx.X.s.X.s."),
+    makeArpPattern("X-xX-xs.X-xX-xgs"),
+    makeArpPattern("X.X.s.X.g.X.s.x."),
+    makeArpPattern("Xsxx.xsxXsxx.x.s"),
+    makeArpPattern("X.g.X-..s.g.X-s."),
+    makeArpPattern("X-s.x-s.X-s.x-x."),
+    makeArpPattern("Xxs.s.XsXxs.gxs."),
+    makeArpPattern("X.l-.xs.X.l-.g.s"),
+    makeArpPattern("Xxs"),
+    makeArpPattern("X.xs"),
+    makeArpPattern("X-s.x"),
+    makeArpPattern("X.xgs."),
+    makeArpPattern("Xxs.X.s"),
+    makeArpPattern("X-s.x.gs"),
+    makeArpPattern("XxsXxs.xsXxs"),
+    makeArpPattern("X-..x.X-..gs"),
+    makeArpPattern("X.g.s.X-g.s.X.x.g.X-s.x."),
+    makeArpPattern("Xxs.Xxs.X-s.gxs.Xxs.X.l-"),
+    makeArpPattern("X-s.x.g.X.s.x-g.X-s.x.X.s.g.x.s."),
+    makeArpPattern("X..x..X.x..x..X.s.X..x..g.X-s.x."),
+    makeArpPattern("X-x-s.g.X.x.s-..X-x-g.s.X.l-.xs."),
+    makeArpPattern("X.x.g.x.X-..s.x.g.X.x.s.X-s.g.x."),
+    makeArpPattern("XsgsX.l-Xsgsx.s.XsgsX-x.g.X.s.l-"),
+    makeArpPattern("X---x-s.X-..gxs.X---x.l-s.X.g.x."),
+}};
 
 inline float evalSplitPulseSquare(float phase, float inc, float notchWidth,
                                   bool skipZeroPostBlep = false,
@@ -221,8 +291,10 @@ Dm12Engine::Dm12Engine()
         v.rng = 0x13579BDFu + static_cast<uint32_t>(i) * 0x9E3779B9u;
         v.lfo1.rng = 0x2468ACE1u + static_cast<uint32_t>(i) * 0x45D9F3Bu;
         v.lfo2.rng = 0x7654321Fu + static_cast<uint32_t>(i) * 0x27D4EB2Du;
-        v.driftPhase1 = static_cast<float>(i) * 0.271828f;
-        v.driftPhase2 = static_cast<float>(i) * 0.618034f;
+        v.driftPhase1 = wrapUnit(static_cast<float>(i) * 0.271828f);
+        v.driftPhase2 = wrapUnit(static_cast<float>(i) * 0.618034f);
+        v.driftPhase3 = wrapUnit(static_cast<float>(i) * 0.414214f);
+        v.driftPhase4 = wrapUnit(static_cast<float>(i) * 0.732051f);
 
         // Deterministic per-voice analog component dispersion tolerances
         v.dispOsc1St = randBipolar(dispRng) * 0.12f;
@@ -268,6 +340,8 @@ void Dm12Engine::reset()
         v.sustained = false;
         v.arpOwned = false;
         v.polyPressure = 0.0f;
+        v.latchedPitchWheel = 0.0f;
+        v.latchedMpeBend = 0.0f;
         v.env1 = EnvState{};
         v.env2 = EnvState{};
         v.env3 = EnvState{};
@@ -359,6 +433,11 @@ void Dm12Engine::setMasterVolume(float norm01) noexcept
 void Dm12Engine::setOctaveShift(int octaves) noexcept
 {
     octaveShift_ = std::clamp(octaves, -2, 2);
+}
+
+void Dm12Engine::setGlobalTranspose(int semitones) noexcept
+{
+    globalTranspose_ = std::clamp(semitones, -48, 48);
 }
 
 void Dm12Engine::setHostTempo(double bpm, bool hostPlaying) noexcept
@@ -610,10 +689,46 @@ int Dm12Engine::unisonCountForMode() const noexcept
     }
 }
 
+const ArpPattern &Dm12Engine::presetArpPattern(int index) noexcept
+{
+    return kArpPresetPatterns[static_cast<size_t>(std::clamp(index, 0, NUM_ARP_PATTERNS - 1))];
+}
+
+const ArpPattern &Dm12Engine::userArpPattern(int index) const noexcept
+{
+    return userArpPatterns_[static_cast<size_t>(std::clamp(index, 0, NUM_ARP_PATTERNS - 1))];
+}
+
+void Dm12Engine::setUserArpPattern(int index, const ArpPattern &pattern) noexcept
+{
+    if (index < 0 || index >= NUM_ARP_PATTERNS) {
+        return;
+    }
+    ArpPattern sanitized = pattern;
+    sanitized.length = static_cast<uint8_t>(std::clamp<int>(pattern.length, 1, MAX_ARP_PATTERN_STEPS));
+    userArpPatterns_[static_cast<size_t>(index)] = sanitized;
+}
+
+const ArpPattern *Dm12Engine::activeArpPattern(int patternIdx) const noexcept
+{
+    if (patternIdx <= 0) {
+        return nullptr;
+    }
+    if (patternIdx <= NUM_ARP_PATTERNS) {
+        return &kArpPresetPatterns[static_cast<size_t>(patternIdx - 1)];
+    }
+    const int userIdx = patternIdx - NUM_ARP_PATTERNS - 1;
+    if (userIdx >= NUM_ARP_PATTERNS) {
+        return nullptr;
+    }
+    return &userArpPatterns_[static_cast<size_t>(userIdx)];
+}
+
 bool Dm12Engine::isMonoMode() const noexcept
 {
     const uint8_t m = program_.get(P_POLY_MODE);
-    return m >= POLY_MONO && m <= POLY_MONO6;
+    return (m >= POLY_MONO && m <= POLY_MONO6)
+        || (m == POLY_UNI12 && maxVoiceLimitForMode() <= 12);
 }
 
 int Dm12Engine::allocateVoiceSlot(int maxVoices)
@@ -718,6 +833,10 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
         v.age = ++voiceAgeCounter_;
         v.velocity = vel;
         v.polyPressure = 0.0f;
+        v.latchedPitchWheel = pitchWheelSmooth_;
+        v.latchedMpeBend = isMpeMemberChannel(v.midiChannel)
+            ? mpeChannels_[static_cast<size_t>(v.midiChannel)].pitchBend
+            : 0.0f;
         v.targetNote = static_cast<float>(clampedNote);
 
         if (fixedOffset != 0.0f) {
@@ -940,6 +1059,7 @@ void Dm12Engine::noteOn(int midiNote, float velocity01, int midiChannel)
 
 void Dm12Engine::rebuildArpHeldFromPhysicalKeys()
 {
+    const int maxHeld = static_cast<int>(arpHeldNotes_.size());
     arpHeldCount_ = 0;
     for (int h = 0; h < heldKeyCount_; ++h) {
         const int base = heldKeys_[static_cast<size_t>(h)].shiftedNote;
@@ -947,7 +1067,7 @@ void Dm12Engine::rebuildArpHeldFromPhysicalKeys()
         if (chordMem_.polyChordEnabled) {
             const int pc = ((base % 12) + 12) % 12;
             const int cnt = std::clamp(chordMem_.polyCounts[static_cast<size_t>(pc)], 1, MAX_CHORD_NOTES);
-            for (int k = 0; k < cnt && arpHeldCount_ < 32; ++k) {
+            for (int k = 0; k < cnt && arpHeldCount_ < maxHeld; ++k) {
                 const int n = base + chordMem_.polyIntervals[static_cast<size_t>(pc)][static_cast<size_t>(k)];
                 if (n >= 0 && n <= 127) {
                     arpHeldNotes_[static_cast<size_t>(arpHeldCount_)] = applyScaleLockIfEnabled(n);
@@ -956,14 +1076,14 @@ void Dm12Engine::rebuildArpHeldFromPhysicalKeys()
             }
         } else if (chordMem_.chordEnabled) {
             const int cnt = std::clamp(chordMem_.chordCount, 1, MAX_CHORD_NOTES);
-            for (int k = 0; k < cnt && arpHeldCount_ < 32; ++k) {
+            for (int k = 0; k < cnt && arpHeldCount_ < maxHeld; ++k) {
                 const int n = base + chordMem_.chordIntervals[static_cast<size_t>(k)];
                 if (n >= 0 && n <= 127) {
                     arpHeldNotes_[static_cast<size_t>(arpHeldCount_)] = applyScaleLockIfEnabled(n);
                     arpHeldVels_[static_cast<size_t>(arpHeldCount_++)] = v;
                 }
             }
-        } else if (arpHeldCount_ < 32) {
+        } else if (arpHeldCount_ < maxHeld) {
             arpHeldNotes_[static_cast<size_t>(arpHeldCount_)] = base;
             arpHeldVels_[static_cast<size_t>(arpHeldCount_++)] = v;
         }
@@ -1342,7 +1462,7 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
     }
 
     if (env.stage == EnvState::Attack) {
-        const float dur = envTimeSec(aNorm, 0.0012f, 12.0f);
+        const float dur = envTimeSec(aNorm, 0.0005f, 32.0f);
         env.stagePhase += dt / dur;
         if (env.stagePhase >= 1.0f) {
             env.level = 1.0f;
@@ -1357,7 +1477,7 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
     }
 
     if (env.stage == EnvState::Decay) {
-        const float dur = envTimeSec(dNorm, 0.002f, 16.0f);
+        const float dur = envTimeSec(dNorm, 0.0005f, 32.0f);
         env.stagePhase += dt / dur;
         if (env.stagePhase >= 1.0f) {
             env.level = sNorm;
@@ -1388,17 +1508,18 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
             env.startLevel = env.level;
             return env.level;
         }
-        if (std::abs(sCurve) > 0.08f) {
+        if (std::abs(sCurve) > 0.01f) {
             env.sustainElapsed += dt;
-            const float slopeRate = sCurve * 0.25f;
-            env.level = std::clamp(env.level + slopeRate * dt, 0.0f, 1.0f);
-        } else {
-            env.level += (sNorm - env.level) * std::min(1.0f, dt * 80.0f);
+            const float target = (sCurve > 0.0f) ? 1.0f : 0.0f;
+            const float rate = sCurve * sCurve * 0.35f;
+            env.level = std::clamp(env.level + (target - env.level) * (1.0f - std::exp(-dt * rate)), 0.0f, 1.0f);
+            return env.level;
         }
+        env.level += (sNorm - env.level) * std::min(1.0f, dt * 80.0f);
         return env.level;
     }
 
-    const float dur = envTimeSec(rNorm, 0.003f, 18.0f);
+    const float dur = envTimeSec(rNorm, 0.001f, 32.0f);
     env.stagePhase += dt / dur;
     if (env.stagePhase >= 1.0f) {
         env.level = 0.0f;
@@ -1415,7 +1536,8 @@ float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
                              bool lockPhase, float lockedPhase) noexcept
 {
     const int base = (lfoIdx == 0) ? P_LFO1_RATE : P_LFO2_RATE;
-    const float rateNorm = std::clamp(static_cast<float>(program_.get(base + 0)) / 255.0f + rateMod, 0.0f, 1.0f);
+    const float rateNormRaw = static_cast<float>(program_.get(base + 0)) / 255.0f + rateMod;
+    const float rateNorm = std::clamp(rateNormRaw, 0.0f, 1.0f);
     const float delayNorm = std::clamp(static_cast<float>(program_.get(base + 1)) / 255.0f + delayMod, 0.0f, 1.0f);
     const int baseShape = static_cast<int>(program_.get(base + 2));
     const int shape = std::clamp(baseShape + static_cast<int>(std::lround(shapeMod * 6.0f)), 0, NUM_LFO_SHAPES - 1);
@@ -1446,7 +1568,8 @@ float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
             const double secPerCycle = (60.0 / effectiveBpm()) * beatsPerCycle;
             freqHz = static_cast<float>(1.0 / std::max(0.01, secPerCycle));
         } else {
-            freqHz = lfoRateHz(rateNorm);
+            const float maxLfoHz = std::min(1280.0f, 0.4f / std::max(dt, 1e-6f));
+            freqHz = lfoRateHz(rateNormRaw, maxLfoHz);
         }
         if (!lfo.phaseInit) {
             lfo.shValue = randBipolar(lfo.rng);
@@ -1466,7 +1589,7 @@ float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
     if (delayNorm <= 0.004f) {
         lfo.fadeGain = 1.0f;
     } else {
-        const float fadeTime = envTimeSec(delayNorm, 0.02f, 8.0f);
+        const float fadeTime = envTimeSec(delayNorm, 0.01f, 6.59f);
         lfo.fadeGain = std::min(1.0f, lfo.fadeGain + dt / fadeTime);
     }
 
@@ -1497,6 +1620,20 @@ float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
     return lfo.lastOut;
 }
 
+float Dm12Engine::effectivePitchWheel(const Voice &v) const noexcept
+{
+    return (pitchBendHeldOnly_ && !v.gate) ? v.latchedPitchWheel : pitchWheelSmooth_;
+}
+
+float Dm12Engine::effectiveMpeBend(const Voice &v) const noexcept
+{
+    if (!isMpeMemberChannel(v.midiChannel)) {
+        return 0.0f;
+    }
+    const auto &mpeCh = mpeChannels_[static_cast<size_t>(std::clamp(v.midiChannel, 0, 15))];
+    return (pitchBendHeldOnly_ && !v.gate) ? v.latchedMpeBend : mpeCh.pitchBend;
+}
+
 float Dm12Engine::readModSource(const Voice &v, int src, float lfo1Val, float lfo2Val) const noexcept
 {
     const bool mpeMember = isMpeMemberChannel(v.midiChannel);
@@ -1504,7 +1641,7 @@ float Dm12Engine::readModSource(const Voice &v, int src, float lfo1Val, float lf
 
     switch (src) {
         case MSRC_NONE:        return 0.0f;
-        case MSRC_PITCH_BEND:  return mpeMember ? std::clamp(pitchWheelSmooth_ + mpeCh.pitchBend, -1.0f, 1.0f) : pitchWheelSmooth_;
+        case MSRC_PITCH_BEND:  return std::clamp(effectivePitchWheel(v) + effectiveMpeBend(v), -1.0f, 1.0f);
         case MSRC_MOD_WHEEL:   return modWheelSmooth_;
         case MSRC_FOOT_CTRL:   return footCtrl_;
         case MSRC_BREATH_CTRL: return breathCtrl_;
@@ -1522,7 +1659,10 @@ float Dm12Engine::readModSource(const Voice &v, int src, float lfo1Val, float lf
         case MSRC_LFO1_FADE:   return v.lfo1.fadeGain;
         case MSRC_LFO2_FADE:   return v.lfo2.fadeGain;
         case MSRC_NOTEOFF_VEL: return v.releaseVel;
-        case MSRC_VOICE_NUM:   return static_cast<float>(&v - voices_.data()) / static_cast<float>(MAX_VOICES - 1);
+        case MSRC_VOICE_NUM: {
+            const int denom = std::max(1, maxVoiceLimitForMode() - 1);
+            return std::clamp(static_cast<float>(&v - voices_.data()) / static_cast<float>(denom), 0.0f, 1.0f);
+        }
         case MSRC_CC_X:        return ccX_;
         case MSRC_CC_Y:        return mpeMember ? mpeCh.slide : ccY_;
         case MSRC_CC_Z:        return ccZ_;
@@ -1724,13 +1864,14 @@ void Dm12Engine::rebuildArpSequence()
     const int octaves = std::clamp<int>(program_.get(P_ARP_OCTAVES), 0, 5) + 1;
 
     struct ArpEntry { int note; float vel; };
-    std::array<ArpEntry, 32> base{};
-    for (int i = 0; i < arpHeldCount_; ++i) {
+    std::array<ArpEntry, MAX_ARP_NOTES> base{};
+    const int heldCount = std::min(arpHeldCount_, static_cast<int>(base.size()));
+    for (int i = 0; i < heldCount; ++i) {
         base[static_cast<size_t>(i)] = {arpHeldNotes_[static_cast<size_t>(i)], arpHeldVels_[static_cast<size_t>(i)]};
     }
 
     if (mode != 9) {
-        std::sort(base.begin(), base.begin() + arpHeldCount_,
+        std::sort(base.begin(), base.begin() + heldCount,
                   [](const ArpEntry &a, const ArpEntry &b) { return a.note < b.note; });
     }
 
@@ -1745,7 +1886,7 @@ void Dm12Engine::rebuildArpSequence()
     std::array<ArpEntry, 128> ladder{};
     int ladderLen = 0;
     for (int oct = 0; oct < octaves; ++oct) {
-        for (int i = 0; i < arpHeldCount_ && ladderLen < 128; ++i) {
+        for (int i = 0; i < heldCount && ladderLen < 128; ++i) {
             const int n = base[static_cast<size_t>(i)].note + oct * 12;
             if (n <= 127) {
                 ladder[static_cast<size_t>(ladderLen++)] = {n, base[static_cast<size_t>(i)].vel};
@@ -1847,19 +1988,34 @@ void Dm12Engine::advanceArpeggiator(float dt, int sampleOffsetInBlock)
         arpStepTimer_ = stepSec;
     }
 
-    const int patternIdx = program_.get(P_ARP_PATTERN);
-    const bool playStep = arpPatternStepActive(patternIdx, arpPatternPos_);
-    telemetry_.arpCurrentStep = arpPatternPos_ & 15;
-    arpPatternPos_ = (arpPatternPos_ + 1) & 31;
+    const ArpPattern *pat = activeArpPattern(program_.get(P_ARP_PATTERN));
+    const int patLen = pat ? std::clamp<int>(pat->length, 1, MAX_ARP_PATTERN_STEPS) : 1;
+    const int stepIdx = arpPatternPos_ % patLen;
+    const ArpStep step = pat ? pat->steps[static_cast<size_t>(stepIdx)] : ArpStep{};
+    const ArpStep nextStep = pat ? pat->steps[static_cast<size_t>((stepIdx + 1) % patLen)] : ArpStep{};
+    const bool tiedToNext = (nextStep.gate == ARP_GATE_TIE);
+    telemetry_.arpCurrentStep = stepIdx;
+    arpPatternPos_ = (stepIdx + 1) % patLen;
 
-    stopArpActiveNotes(sampleOffsetInBlock);
-    if (!playStep) {
+    const float baseGate = static_cast<float>(program_.get(P_ARP_GATE)) / 255.0f + globalArpGateMod_;
+    const float baseGateFrac = std::clamp(0.08f + baseGate * 0.90f, 0.05f, 0.98f);
+
+    if (step.gate == ARP_GATE_TIE) {
+        if (arpPlayingCount_ > 0) {
+            arpGateTimer_ = tiedToNext ? (stepSec + 1.0) : (stepSec * static_cast<double>(baseGateFrac));
+        }
         return;
     }
 
-    const float baseGate = static_cast<float>(program_.get(P_ARP_GATE)) / 255.0f + globalArpGateMod_;
-    const float gateFrac = std::clamp(0.08f + baseGate * 0.90f, 0.05f, 0.98f);
-    arpGateTimer_ = stepSec * static_cast<double>(gateFrac);
+    stopArpActiveNotes(sampleOffsetInBlock);
+    if (step.velocity == 0 || step.gate == ARP_GATE_REST) {
+        return;
+    }
+
+    const float gateScale = static_cast<float>(std::min<uint8_t>(step.gate, 200)) * 0.01f;
+    const float gateFrac = std::clamp(baseGateFrac * gateScale, 0.05f, 0.99f);
+    arpGateTimer_ = tiedToNext ? (stepSec + 1.0) : (stepSec * static_cast<double>(gateFrac));
+    const float velScale = static_cast<float>(std::min<uint8_t>(step.velocity, 127)) * 0.01f;
 
     const int mode = program_.get(P_ARP_MODE);
 
@@ -1872,9 +2028,9 @@ void Dm12Engine::advanceArpeggiator(float dt, int sampleOffsetInBlock)
         for (int i = 0; i < count; ++i) {
             const int n = arpHeldNotes_[static_cast<size_t>(i)] + octShift;
             if (n < 0 || n > 127) continue;
-            const float v = arpHeldVels_[static_cast<size_t>(i)];
-            triggerNoteDirect(n, v, n, true, 0);
-            emitMidiOut(sampleOffsetInBlock, n, v, true, 0);
+            const float stepVel = std::clamp(arpHeldVels_[static_cast<size_t>(i)] * velScale, 0.01f, 1.0f);
+            triggerNoteDirect(n, stepVel, n, true, 0);
+            emitMidiOut(sampleOffsetInBlock, n, stepVel, true, 0);
             arpPlayingNotes_[static_cast<size_t>(arpPlayingCount_++)] = n;
         }
         return;
@@ -1888,7 +2044,7 @@ void Dm12Engine::advanceArpeggiator(float dt, int sampleOffsetInBlock)
     }
 
     const int note = arpSeqNotes_[static_cast<size_t>(idx)];
-    const float vel = arpSeqVels_[static_cast<size_t>(idx)];
+    const float vel = std::clamp(arpSeqVels_[static_cast<size_t>(idx)] * velScale, 0.01f, 1.0f);
     triggerNoteDirect(note, vel, note, true, 0);
     emitMidiOut(sampleOffsetInBlock, note, vel, true, 0);
     arpPlayingNotes_[0] = note;
@@ -1940,7 +2096,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
     const float osc1RangeSt = oscRangeSemitones(program_.get(P_OSC1_RANGE));
     const float osc2RangeSt = oscRangeSemitones(program_.get(P_OSC2_RANGE));
     const float osc2PitchBaseSt = osc2PitchSemitones(program_.get(P_OSC2_PITCH));
-    const float transposeSt = static_cast<float>(program_.transposeSemitones());
+    const float transposeSt = static_cast<float>(program_.transposeSemitones() + globalTranspose_);
     const bool osc1SawEn = program_.get(P_OSC1_SAW_EN) != 0;
     const bool osc1PulseEn = program_.get(P_OSC1_PULSE_EN) != 0;
     const bool oscSyncEn = program_.get(P_OSC_SYNC_EN) != 0;
@@ -2084,6 +2240,14 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                                      true, lockedPhase);
             }
 
+            // Latch pitch bend while gated so Held mode retains last bend across release (v1.1.2)
+            if (v.gate) {
+                v.latchedPitchWheel = pitchWheelSmooth_;
+                v.latchedMpeBend = isMpeMemberChannel(v.midiChannel)
+                    ? mpeChannels_[static_cast<size_t>(std::clamp(v.midiChannel, 0, 15))].pitchBend
+                    : 0.0f;
+            }
+
             // Evaluate 8-slot Modulation Matrix ONCE per chunk
             ModAccum mod;
             evaluateModMatrix(v, lfo1Val, lfo2Val, mod);
@@ -2106,12 +2270,12 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             // Analog voice & parameter drift (now driven by driftRateBase + mod.driftRate!)
             const float effDriftRate = std::clamp(driftRateBase + mod.driftRate, 0.0f, 1.5f);
             const float dRateHz = 0.08f + effDriftRate * 1.4f;
-            v.driftPhase1 += dRateHz * dt;
-            if (v.driftPhase1 >= 1.0f) v.driftPhase1 -= std::floor(v.driftPhase1);
-            v.driftPhase2 += (dRateHz * 0.713f) * dt;
-            if (v.driftPhase2 >= 1.0f) v.driftPhase2 -= std::floor(v.driftPhase2);
-            v.driftPitch = std::sin(v.driftPhase1 * kTwoPi) * 0.65f + std::sin(v.driftPhase2 * kTwoPi * 1.7f) * 0.35f;
-            v.driftParam = std::cos(v.driftPhase2 * kTwoPi) * 0.7f + std::sin(v.driftPhase1 * kTwoPi * 0.5f) * 0.3f;
+            v.driftPhase1 = wrapUnit(v.driftPhase1 + dRateHz * dt);
+            v.driftPhase2 = wrapUnit(v.driftPhase2 + dRateHz * 0.713f * dt);
+            v.driftPhase3 = wrapUnit(v.driftPhase3 + dRateHz * 1.2121f * dt);
+            v.driftPhase4 = wrapUnit(v.driftPhase4 + dRateHz * 0.5f * dt);
+            v.driftPitch = std::sin(v.driftPhase1 * kTwoPi) * 0.65f + std::sin(v.driftPhase3 * kTwoPi) * 0.35f;
+            v.driftParam = std::cos(v.driftPhase2 * kTwoPi) * 0.7f + std::sin(v.driftPhase4 * kTwoPi) * 0.3f;
 
             // Auto-trigger envelopes from LFO1 / LFO2 (both Poly & Phase-Spread use voice wrap!) / CtrlSeq
             auto checkAutoTrig = [&](EnvState &env, int envIdx) {
@@ -2176,16 +2340,12 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const auto &mpeCh = mpeChannels_[static_cast<size_t>(std::clamp(v.midiChannel, 0, 15))];
             const float voicePressure = std::max({aftertouchSmooth_, v.polyPressure, mpeMember ? mpeCh.pressure : 0.0f});
 
-            const bool applyBend = !pitchBendHeldOnly_ || v.gate;
-            float bendSt = 0.0f;
-            if (applyBend) {
-                bendSt = (pitchWheelSmooth_ >= 0.0f)
-                    ? (pitchWheelSmooth_ * static_cast<float>(pbUp))
-                    : (pitchWheelSmooth_ * static_cast<float>(pbDn));
-                if (mpeMember) {
-                    bendSt += mpeCh.pitchBend * static_cast<float>(mpePitchBendRange_);
-                }
-            }
+            const float voiceWheel = effectivePitchWheel(v);
+            const float voiceMpeBend = effectiveMpeBend(v);
+            const float bendSt = ((voiceWheel >= 0.0f)
+                ? (voiceWheel * static_cast<float>(pbUp))
+                : (voiceWheel * static_cast<float>(pbDn)))
+                + voiceMpeBend * static_cast<float>(mpePitchBendRange_);
 
             // Unison Detune + Voice Drift + Static Analog Component Dispersion
             const float effDetune = std::clamp(uniDetuneBase + mod.uniDetune, 0.0f, 1.0f);
@@ -2257,7 +2417,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float kybdOct = vcfKybd * ((v.currentNote1 - 60.0f) / 12.0f);
             const float envOct = vcfEnvPol * effVcfEnv * env2 * 8.0f;
             const float lfoOct = vcfLfoSrc * effVcfLfo * 4.0f;
-            const float pbOct = (applyBend ? pitchWheelSmooth_ : 0.0f) * vcfPbFreq * 3.0f;
+            const float pbOct = voiceWheel * vcfPbFreq * 3.0f;
             const float mpeSlideOct = mpeMember ? ((mpeCh.slide - 0.5f) * 4.0f) : 0.0f;
             const float modOct = mod.vcfFreq * 7.0f + pDriftAmt * 0.25f + v.dispVcfOct * vintageDrift_ + mpeSlideOct;
 
@@ -2269,7 +2429,6 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float effRes = std::clamp(vcfResBase + mod.vcfRes + v.dispVcfRes * vintageDrift_, 0.0f, 1.0f);
             const float resCurve = effRes * effRes * 0.45f + effRes * 0.55f;
             const float k4 = resCurve * 4.35f;
-            const float k2 = resCurve * 1.98f;
 
             // VCA amplitude: mod.vcaActive ONLY modulates gated voices; mod.vcaAll modulates all voices
             const float vcaVelScale = (1.0f - vcaVelSens) + vcaVelSens * v.velocity;
@@ -2293,27 +2452,27 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float targetGainL = voiceGain * std::cos(panAngle);
             const float targetGainR = voiceGain * std::sin(panAngle);
 
-            // Clean filter reset + crossfade if 2-pole / 4-pole topology toggled mid-note
-            if (v.smoothInit && v.lastVcf2Pole != vcf2Pole) {
-                v.vcf.reset();
-                v.stealFade = 0.0f;
-            }
+            // Smoothly crossfade shared 4-pole / 2-pole OTA tap without resetting filter state
+            const float targetPoleMix = vcf2Pole ? 1.0f : 0.0f;
             if (!v.smoothInit) {
                 v.lastVcfG = targetG;
                 v.lastVcfSmallG = targetSmallG;
+                v.lastPoleMix = targetPoleMix;
                 v.lastGainL = targetGainL;
                 v.lastGainR = targetGainR;
                 v.smoothInit = true;
             }
-            v.lastVcf2Pole = vcf2Pole;
+            const float nextPoleMix = v.lastPoleMix + (targetPoleMix - v.lastPoleMix) * smoothCoeff;
 
             const float startG = v.lastVcfG;
             const float startSmallG = v.lastVcfSmallG;
+            const float startPoleMix = v.lastPoleMix;
             const float startGainL = v.lastGainL;
             const float startGainR = v.lastGainR;
 
             v.lastVcfG = targetG;
             v.lastVcfSmallG = targetSmallG;
+            v.lastPoleMix = nextPoleMix;
             v.lastGainL = targetGainL;
             v.lastGainR = targetGainR;
 
@@ -2335,6 +2494,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 const float frac = static_cast<float>(n + 1) * invOsChunk;
                 const float G = startG + (targetG - startG) * frac;
                 const float g = startSmallG + (targetSmallG - startSmallG) * frac;
+                const float poleMix = startPoleMix + (nextPoleMix - startPoleMix) * frac;
                 const float gL = startGainL + (targetGainL - startGainL) * frac;
                 const float gR = startGainR + (targetGainR - startGainR) * frac;
 
@@ -2431,62 +2591,31 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 float mix = osc1 * 0.65f + osc2 * effOsc2Lvl * 0.60f + noise;
                 mix = fastTanh(mix * 1.15f) + 1e-6f * (static_cast<float>((vi & 1) ? 1 : -1));
 
-                float filtOut = 0.0f;
-                if (!vcf2Pole) {
-                    float u = mix;
-                    if (k4 > 1e-4f) {
-                        const float G2 = G * G;
-                        const float G3 = G2 * G;
-                        const float G4 = G2 * G2;
-                        const float S = (1.0f - G) * (G3 * v.vcf.s1 + G2 * v.vcf.s2 + G * v.vcf.s3 + v.vcf.s4);
-                        float y4Est = (G4 * mix + S) / (1.0f + k4 * G4);
-                        float th = 0.0f;
-                        bool converged = false;
-                        for (int it = 0; it < 2; ++it) {
-                            th = fastTanh(y4Est);
-                            const float err = y4Est - G4 * (mix - k4 * th) - S;
-                            if (std::abs(err) < 1e-6f) {
-                                converged = true;
-                                break;
-                            }
-                            const float dErr = 1.0f + k4 * G4 * fastTanhDeriv(y4Est);
-                            y4Est -= err / dErr;
-                        }
-                        u = mix - k4 * (converged ? th : fastTanh(y4Est));
-                    }
-
-                    const float v1 = (u - v.vcf.s1) * G;
-                    const float y1 = v1 + v.vcf.s1;
-                    v.vcf.s1 = y1 + v1;
-
-                    const float v2 = (y1 - v.vcf.s2) * G;
-                    const float y2 = v2 + v.vcf.s2;
-                    v.vcf.s2 = y2 + v2;
-
-                    const float v3 = (y2 - v.vcf.s3) * G;
-                    const float y3 = v3 + v.vcf.s3;
-                    v.vcf.s3 = y3 + v3;
-
-                    const float v4 = (y3 - v.vcf.s4) * G;
-                    const float y4 = v4 + v.vcf.s4;
-                    v.vcf.s4 = y4 + v4;
-
-                    filtOut = y4 * (1.0f + resCurve * 0.55f);
-                } else {
-                    const float r = std::max(0.03f, 1.0f - k2 * 0.495f);
-                    const float h = 1.0f / (1.0f + 2.0f * r * g + g * g);
-                    const float hp = (mix - (2.0f * r + g) * v.vcf.s1 - v.vcf.s2) * h;
-                    const float bp = g * hp + v.vcf.s1;
-                    const float lp = g * bp + v.vcf.s2;
-                    v.vcf.s1 = fastTanh(g * hp + bp);
-                    v.vcf.s2 = g * bp + lp;
-                    filtOut = lp;
+                float u = mix;
+                if (k4 > 1e-4f) {
+                    const float G2 = G * G;
+                    const float G3 = G2 * G;
+                    const float G4 = G2 * G2;
+                    const float S = (1.0f - G) * (G3 * v.vcf.s1 + G2 * v.vcf.s2 + G * v.vcf.s3 + v.vcf.s4);
+                    float y4Est = (G4 * mix + S) / (1.0f + k4 * G4);
+                    y4Est -= (y4Est - G4 * (mix - k4 * fastTanh(y4Est)) - S) / (1.0f + k4 * G4 * fastTanhDeriv(y4Est));
+                    y4Est -= (y4Est - G4 * (mix - k4 * fastTanh(y4Est)) - S) / (1.0f + k4 * G4 * fastTanhDeriv(y4Est));
+                    u = mix - k4 * fastTanh(y4Est);
                 }
+
+                const float y1 = solveOtaStage(u, v.vcf.s1, g);
+                const float y2 = solveOtaStage(y1, v.vcf.s2, g);
+                const float y3 = solveOtaStage(y2, v.vcf.s3, g);
+                const float y4 = solveOtaStage(y3, v.vcf.s4, g);
+
+                const float y4Out = y4 * (1.0f + resCurve * 0.55f);
+                const float y2Out = y2 * (1.0f - resCurve * 0.20f);
+                const float filtOut = y4Out + (y2Out - y4Out) * poleMix;
 
                 if (v.stealFade < 1.0f) {
                     v.stealFade = std::min(1.0f, v.stealFade + osInvSampleRate * 650.0f);
                 }
-                const float sample = filtOut * v.stealFade;
+                const float sample = kVcaHeadroom * fastTanh(filtOut * v.stealFade * kInvVcaHeadroom);
                 dstL[n] += sample * gL;
                 dstR[n] += sample * gR;
             }
