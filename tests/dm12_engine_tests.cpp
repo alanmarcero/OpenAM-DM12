@@ -638,6 +638,101 @@ void testPhase1BugFixesAndPhase2Features()
     }
 }
 
+void testDspRegressions()
+{
+    // 1. 4-pole ZDF ladder must NOT prematurely self-oscillate at high cutoff below k=4 (catches missing (1-G) in S)
+    for (int os : {1, 2, 4}) {
+        Dm12Engine eng;
+        eng.prepare(44100.0, 256);
+        eng.setOversamplingFactor(os);
+        eng.setBuiltInSoftClip(false);
+        auto p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 0);
+        p.set(P_OSC1_PULSE_EN, 0);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_NOISE_LEVEL, 0);
+        p.set(P_VCF_2POLE, 0);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VCF_LFO_DEPTH, 0);
+        p.set(P_VCF_FREQ, 224); // ~8.2 kHz
+        p.set(P_VCF_RES, 200);  // k4 ~ 3.08 < 4.0
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+        (void)renderSamples(eng, 11025);
+        const auto st = renderSamples(eng, 11025);
+        check(st.allFinite && st.peak < 0.005f,
+              "4-pole VCF os=" + std::to_string(os) + "x at ~8.2 kHz, res=200 must stay stable (peak=" + std::to_string(st.peak) + ")");
+    }
+
+    // 2. Built-in soft-clip must stay strictly <= 1.0 under extreme 36-voice overload
+    {
+        Dm12Engine eng;
+        eng.prepare(44100.0, 256);
+        eng.setBuiltInSoftClip(true);
+        eng.setMasterVolume(1.0f);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_36);
+        p.set(P_VCA_LEVEL, 255);
+        p.set(P_VCF_FREQ, 255);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        for (int n = 36; n < 72; ++n) eng.noteOn(n, 1.0f);
+        const auto st = renderSamples(eng, 4410);
+        check(st.allFinite && st.peak <= 1.0f,
+              "36-voice VCA=255 with soft-clip must stay <= 1.0 (peak=" + std::to_string(st.peak) + ")");
+    }
+
+    // 3. Noise RMS must stay within 1.5 dB across 1x/2x/4x OS at 44.1 kHz
+    {
+        auto noiseRms = [](int os) {
+            Dm12Engine eng;
+            eng.prepare(44100.0, 256);
+            eng.setOversamplingFactor(os);
+            eng.setBuiltInSoftClip(false);
+            auto p = Dm12Program::initProgram();
+            p.set(P_OSC1_SAW_EN, 0);
+            p.set(P_OSC1_PULSE_EN, 0);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_NOISE_LEVEL, 255);
+            p.set(P_VCF_FREQ, 255);
+            p.set(P_VCF_RES, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            eng.loadProgram(p);
+            eng.noteOn(60, 1.0f);
+            (void)renderSamples(eng, 4410);
+            return renderSamples(eng, 22050).rmsL;
+        };
+        const double r1 = noiseRms(1), r2 = noiseRms(2), r4 = noiseRms(4);
+        const double d2 = std::abs(20.0 * std::log10(r2 / std::max(r1, 1e-12)));
+        const double d4 = std::abs(20.0 * std::log10(r4 / std::max(r1, 1e-12)));
+        check(d2 < 1.5 && d4 < 1.5,
+              "Noise OS drift too high: 1x=" + std::to_string(r1) + " 2x=" + std::to_string(r2) + " 4x=" + std::to_string(r4));
+    }
+
+    // 4. Held-key stack must handle >32 simultaneous keys (up to 128) cleanly
+    {
+        Dm12Engine eng;
+        eng.prepare(44100.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_MONO);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_R, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        for (int k = 20; k < 68; ++k) eng.noteOn(k, 0.8f);
+        for (int k = 67; k >= 21; --k) eng.noteOff(k);
+        (void)renderSamples(eng, 512);
+        check(eng.activeVoiceCount() == 1, "MONO 48-key release of top 47 must keep bottom key active");
+        eng.noteOff(20);
+        (void)renderSamples(eng, 8192);
+        check(eng.activeVoiceCount() == 0, "MONO 48-key release of all must leave 0 active voices");
+    }
+}
+
 void testRenderRealSyxBank(const std::string &path)
 {
     std::ifstream ifs(path, std::ios::binary);
@@ -690,6 +785,7 @@ int main(int argc, char **argv)
     testVariableCurveEnvelopesAndLfos();
     testModMatrixMetaModSeqAndArp();
     testPhase1BugFixesAndPhase2Features();
+    testDspRegressions();
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);

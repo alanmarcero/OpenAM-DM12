@@ -293,6 +293,11 @@ private:
         float lastGainL = 0.0f;
         float lastGainR = 0.0f;
 
+        // Per-voice pink-noise filter state (avoids sharing across voices)
+        float pinkB0 = 0.0f;
+        float pinkB1 = 0.0f;
+        float pinkB2 = 0.0f;
+
         LfoState lfo1;
         LfoState lfo2;
         LfoModCache lastLfo1Mod;
@@ -354,7 +359,8 @@ private:
     void emitMidiOut(int sampleOffset, int note, float vel, bool isOn, int ch) noexcept;
     void notifyMidiParam(int offset, uint8_t val, bool isMasterVol = false, float masterVolNorm = 0.0f) noexcept;
 
-    float nextNoiseSample() noexcept;
+    void updateNoiseCoeffs() noexcept;
+    float nextNoiseSample(Voice &v) noexcept;
     static float polyBlep(float t, float dt) noexcept;
     static float warpCurve(float t, float curveNorm) noexcept;
 
@@ -371,7 +377,7 @@ private:
     int lastTriggeredNote_ = 60;
 
     // Physical keyboard held note stack keyed by raw incoming MIDI note
-    std::array<HeldKey, 32> heldKeys_{};
+    std::array<HeldKey, 128> heldKeys_{};
     int heldKeyCount_ = 0;
 
     // Performance controllers
@@ -441,8 +447,8 @@ private:
     bool seqStoppedOneShot_ = false;
 
     // Arpeggiator state
-    std::array<int, 32> arpHeldNotes_{};
-    std::array<float, 32> arpHeldVels_{};
+    std::array<int, 128> arpHeldNotes_{};
+    std::array<float, 128> arpHeldVels_{};
     int arpHeldCount_ = 0;
     std::array<int, 128> arpSeqNotes_{};
     std::array<float, 128> arpSeqVels_{};
@@ -459,11 +465,10 @@ private:
     // Chord / Poly-Chord memory
     ChordMemory chordMem_;
 
-    // Global Noise generator (pink-tilted analog noise)
-    uint32_t noiseRng_ = 0x9E3779B9u;
-    float pinkB0_ = 0.0f;
-    float pinkB1_ = 0.0f;
-    float pinkB2_ = 0.0f;
+    // Noise generator sample-rate-invariant pink-filter coefficients (at osSampleRate)
+    float pinkA0_ = 0.9970f, pinkA1_ = 0.9850f, pinkA2_ = 0.9500f;
+    float pinkG0_ = 0.0299f, pinkG1_ = 0.0324f, pinkG2_ = 0.0480f;
+    float noiseSrScale_ = 1.0f;
 
     // Global HPF + Bass Boost + DC Blocker
     float hpfStateL_ = 0.0f;

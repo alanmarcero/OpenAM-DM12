@@ -32,9 +32,25 @@ inline float randBipolar(uint32_t &state) noexcept
 
 inline float fastTanh(float x) noexcept
 {
-    const float clamped = std::clamp(x, -4.5f, 4.5f);
-    const float x2 = clamped * clamped;
-    return clamped * (27.0f + x2) / (27.0f + 9.0f * x2);
+    if (x >= 3.0f) return 1.0f;
+    if (x <= -3.0f) return -1.0f;
+    const float x2 = x * x;
+    return std::clamp(x * (27.0f + x2) / (27.0f + 9.0f * x2), -1.0f, 1.0f);
+}
+
+inline float fastTanhDeriv(float x) noexcept
+{
+    if (std::abs(x) >= 3.0f) {
+        return 0.0f;
+    }
+    const float x2 = x * x;
+    const float r = (9.0f - x2) / (3.0f * (3.0f + x2));
+    return r * r;
+}
+
+inline float flushDenormal(float x) noexcept
+{
+    return (std::abs(x) < 1e-24f) ? 0.0f : x;
 }
 
 inline float midiNoteToHz(float midiNote) noexcept
@@ -101,26 +117,39 @@ inline bool arpPatternStepActive(int patternIdx, int stepPos) noexcept
     return ((mask >> (15 - (stepPos & 15))) & 1u) != 0;
 }
 
-inline float evalSplitPulseSquare(float phase, float inc, float notchWidth) noexcept
+inline float evalSplitPulseSquare(float phase, float inc, float notchWidth,
+                                  bool skipZeroPostBlep = false,
+                                  float maxLookaheadDt = 1.0f) noexcept
 {
     const float w = std::clamp(notchWidth, 0.0f, 0.30f);
+    auto edgeBlepAt = [&](float edge, float dir) noexcept -> float {
+        if (inc <= 1e-12f) {
+            return 0.0f;
+        }
+        float t = phase - edge;
+        if (t < 0.0f) t += 1.0f;
+        if (t < inc) {
+            if (skipZeroPostBlep && edge == 0.0f) {
+                return 0.0f;
+            }
+            const float x = t / inc;
+            return dir * (x + x - x * x - 1.0f);
+        }
+        if (t > 1.0f - inc) {
+            const float ahead = (1.0f - t) / inc;
+            if (ahead > maxLookaheadDt) {
+                return 0.0f;
+            }
+            const float x = -ahead;
+            return dir * (x * x + x + x + 1.0f);
+        }
+        return 0.0f;
+    };
+
     if (w < 0.004f) {
         float y = (phase < 0.5f) ? 1.0f : -1.0f;
-        auto blep = [](float t, float dt) -> float {
-            if (t < dt) {
-                const float x = t / dt;
-                return x + x - x * x - 1.0f;
-            }
-            if (t > 1.0f - dt) {
-                const float x = (t - 1.0f) / dt;
-                return x * x + x + x + 1.0f;
-            }
-            return 0.0f;
-        };
-        y += blep(phase, inc);
-        float p2 = phase + 0.5f;
-        if (p2 >= 1.0f) p2 -= 1.0f;
-        y -= blep(p2, inc);
+        y += edgeBlepAt(0.0f, +1.0f);
+        y += edgeBlepAt(0.5f, -1.0f);
         return y;
     }
 
@@ -136,24 +165,12 @@ inline float evalSplitPulseSquare(float phase, float inc, float notchWidth) noex
     else if (phase < e3) y = -1.0f;
     else if (phase < e4) y = 1.0f;
 
-    auto edgeBlep = [&](float edge, float dir) {
-        float t = phase - edge;
-        if (t < 0.0f) t += 1.0f;
-        if (t < inc) {
-            const float x = t / inc;
-            y += dir * (x + x - x * x - 1.0f);
-        } else if (t > 1.0f - inc) {
-            const float x = (t - 1.0f) / inc;
-            y += dir * (x * x + x + x + 1.0f);
-        }
-    };
-
-    edgeBlep(0.0f, +1.0f);
-    edgeBlep(e1,   -1.0f);
-    edgeBlep(e2,   +1.0f);
-    edgeBlep(0.5f, -1.0f);
-    edgeBlep(e3,   +1.0f);
-    edgeBlep(e4,   -1.0f);
+    y += edgeBlepAt(0.0f, +1.0f);
+    y += edgeBlepAt(e1,   -1.0f);
+    y += edgeBlepAt(e2,   +1.0f);
+    y += edgeBlepAt(0.5f, -1.0f);
+    y += edgeBlepAt(e3,   +1.0f);
+    y += edgeBlepAt(e4,   -1.0f);
     return y;
 }
 
@@ -215,6 +232,20 @@ Dm12Engine::Dm12Engine()
         v.dispEnvScale = randBipolar(dispRng) * 0.10f;
         v.dispVcaGain = std::pow(10.0f, (randBipolar(dispRng) * 0.65f) * 0.05f);
     }
+    updateNoiseCoeffs();
+}
+
+void Dm12Engine::updateNoiseCoeffs() noexcept
+{
+    const double osSr = std::max(8000.0, sampleRate_ * static_cast<double>(oversampleFactor_));
+    const double ratio = 44100.0 / osSr;
+    pinkA0_ = static_cast<float>(std::pow(0.9970, ratio));
+    pinkA1_ = static_cast<float>(std::pow(0.9850, ratio));
+    pinkA2_ = static_cast<float>(std::pow(0.9500, ratio));
+    pinkG0_ = (1.0f - pinkA0_) * (0.0299f / 0.0030f);
+    pinkG1_ = (1.0f - pinkA1_) * (0.0324f / 0.0150f);
+    pinkG2_ = (1.0f - pinkA2_) * (0.0480f / 0.0500f);
+    noiseSrScale_ = static_cast<float>(std::sqrt(osSr / 44100.0));
 }
 
 void Dm12Engine::prepare(double sampleRate, int /*maxBlockSize*/)
@@ -222,6 +253,7 @@ void Dm12Engine::prepare(double sampleRate, int /*maxBlockSize*/)
     sampleRate_ = (sampleRate > 8000.0 && sampleRate <= 384000.0) ? sampleRate : 48000.0;
     invSampleRate_ = static_cast<float>(1.0 / sampleRate_);
     dcCoeff_ = static_cast<float>(std::exp(-2.0 * 3.14159265358979323846 * 5.0 / sampleRate_));
+    updateNoiseCoeffs();
     reset();
 }
 
@@ -244,6 +276,7 @@ void Dm12Engine::reset()
         v.smoothInit = false;
         v.stealFade = 1.0f;
         v.lastLevel = 0.0f;
+        v.pinkB0 = v.pinkB1 = v.pinkB2 = 0.0f;
     }
     for (auto &d : busDecimators_) {
         d.reset();
@@ -269,7 +302,6 @@ void Dm12Engine::reset()
     hpfStateL_ = hpfStateR_ = 0.0f;
     boostStateL_ = boostStateR_ = 0.0f;
     dcInL_ = dcOutL_ = dcInR_ = dcOutR_ = 0.0f;
-    pinkB0_ = pinkB1_ = pinkB2_ = 0.0f;
     globalHpfMod_ = 0.0f;
     globalArpGateMod_ = 0.0f;
     globalSeqSlewMod_ = 0.0f;
@@ -354,6 +386,7 @@ void Dm12Engine::setOversamplingFactor(int factor) noexcept
         return;
     }
     oversampleFactor_ = normalized;
+    updateNoiseCoeffs();
     for (auto &d : busDecimators_) {
         d.reset();
     }
@@ -1859,13 +1892,13 @@ void Dm12Engine::advanceArpeggiator(float dt, int sampleOffsetInBlock)
     arpPlayingCount_ = 1;
 }
 
-float Dm12Engine::nextNoiseSample() noexcept
+float Dm12Engine::nextNoiseSample(Voice &v) noexcept
 {
-    const float white = randBipolar(noiseRng_);
-    pinkB0_ = 0.9970f * pinkB0_ + white * 0.0299f;
-    pinkB1_ = 0.9850f * pinkB1_ + white * 0.0324f;
-    pinkB2_ = 0.9500f * pinkB2_ + white * 0.0480f;
-    const float pink = (pinkB0_ + pinkB1_ + pinkB2_ + white * 0.184f) * 1.45f;
+    const float white = randBipolar(v.rng) * noiseSrScale_;
+    v.pinkB0 = pinkA0_ * v.pinkB0 + white * pinkG0_;
+    v.pinkB1 = pinkA1_ * v.pinkB1 + white * pinkG1_;
+    v.pinkB2 = pinkA2_ * v.pinkB2 + white * pinkG2_;
+    const float pink = (v.pinkB0 + v.pinkB1 + v.pinkB2 + white * 0.184f) * 1.45f;
     return 0.55f * pink + 0.45f * white;
 }
 
@@ -2328,41 +2361,73 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 }
 
                 float osc2 = 0.0f;
-                if (effOsc2Lvl > 0.001f) {
-                    float syncStepCorr = 0.0f;
-                    if (oscSyncEn && osc1Wrapped) {
-                        const float preVal = evalSplitPulseRaw(v.osc2Phase, notchWidth);
-                        v.osc2Phase = wrapFrac * inc2;
-                        if (v.osc2Phase >= 1.0f) v.osc2Phase -= std::floor(v.osc2Phase);
-                        const float postVal = evalSplitPulseRaw(v.osc2Phase, notchWidth);
-                        const float jump = postVal - preVal;
-                        if (std::abs(jump) > 0.01f) {
-                            const float x = wrapFrac;
-                            syncStepCorr = 0.5f * jump * (x + x - x * x - 1.0f);
+                const bool osc2Synced = (oscSyncEn && osc1Wrapped);
+                float syncStepCorr = 0.0f;
+                if (osc2Synced) {
+                    const float dBefore = 1.0f - wrapFrac;
+                    float prePhase = v.osc2Phase + dBefore * inc2;
+                    if (prePhase >= 1.0f) {
+                        if (effOsc2Lvl > 0.001f && inc2 > 1e-12f && v.osc2Phase < 1.0f) {
+                            const float tWrap = (1.0f - v.osc2Phase) / inc2;
+                            syncStepCorr -= tWrap * tWrap;
                         }
-                    } else {
-                        v.osc2Phase += inc2;
-                        if (v.osc2Phase >= 1.0f) {
-                            v.osc2Phase -= 1.0f;
+                        prePhase -= std::floor(prePhase);
+                    }
+                    if (effOsc2Lvl > 0.001f) {
+                        const float preVal = evalSplitPulseRaw(prePhase, notchWidth);
+                        const float jump = 1.0f - preVal; // post-reset phase 0+ is +1.0
+                        if (std::abs(jump) > 0.01f) {
+                            syncStepCorr -= 0.5f * jump * dBefore * dBefore;
                         }
                     }
-                    osc2 = evalSplitPulseSquare(v.osc2Phase, inc2, notchWidth) + syncStepCorr;
+                    v.osc2Phase = wrapFrac * inc2;
+                    if (v.osc2Phase >= 1.0f) v.osc2Phase -= std::floor(v.osc2Phase);
                 } else {
                     v.osc2Phase += inc2;
-                    if (v.osc2Phase >= 1.0f) v.osc2Phase -= 1.0f;
+                    if (v.osc2Phase >= 1.0f) {
+                        v.osc2Phase -= 1.0f;
+                    }
+                }
+                if (effOsc2Lvl > 0.001f) {
+                    float maxLook = 1.0f;
+                    if (oscSyncEn && inc1 > 1e-7f && (v.osc1Phase + inc1) >= 1.0f) {
+                        const float dNext = std::clamp((1.0f - v.osc1Phase) / inc1, 0.0f, 1.0f);
+                        const float wNext = 1.0f - dNext;
+                        maxLook = dNext;
+                        float preNext = v.osc2Phase + dNext * inc2;
+                        if (preNext >= 1.0f) preNext -= std::floor(preNext);
+                        const float jumpNext = 1.0f - evalSplitPulseRaw(preNext, notchWidth);
+                        if (std::abs(jumpNext) > 0.01f) {
+                            syncStepCorr += 0.5f * jumpNext * wNext * wNext;
+                        }
+                    }
+                    osc2 = evalSplitPulseSquare(v.osc2Phase, inc2, notchWidth, osc2Synced, maxLook) + syncStepCorr;
                 }
 
-                const float noise = (effNoiseLvl > 0.001f) ? nextNoiseSample() * effNoiseLvl * 0.65f : 0.0f;
+                const float noise = (effNoiseLvl > 0.001f) ? nextNoiseSample(v) * effNoiseLvl * 0.65f : 0.0f;
                 float mix = osc1 * 0.65f + osc2 * effOsc2Lvl * 0.60f + noise;
                 mix = fastTanh(mix * 1.15f) + 1e-6f * (static_cast<float>((vi & 1) ? 1 : -1));
 
                 float filtOut = 0.0f;
                 if (!vcf2Pole) {
-                    const float G2 = G * G;
-                    const float G3 = G2 * G;
-                    const float G4 = G2 * G2;
-                    const float S = G3 * v.vcf.s1 + G2 * v.vcf.s2 + G * v.vcf.s3 + v.vcf.s4;
-                    const float u = (mix - k4 * fastTanh(S)) / (1.0f + k4 * G4);
+                    float u = mix;
+                    if (k4 > 1e-4f) {
+                        const float G2 = G * G;
+                        const float G3 = G2 * G;
+                        const float G4 = G2 * G2;
+                        const float S = (1.0f - G) * (G3 * v.vcf.s1 + G2 * v.vcf.s2 + G * v.vcf.s3 + v.vcf.s4);
+                        float y4Est = (G4 * mix + S) / (1.0f + k4 * G4);
+                        for (int it = 0; it < 2; ++it) {
+                            const float th = fastTanh(y4Est);
+                            const float err = y4Est - G4 * (mix - k4 * th) - S;
+                            if (std::abs(err) < 1e-6f) {
+                                break;
+                            }
+                            const float dErr = 1.0f + k4 * G4 * fastTanhDeriv(y4Est);
+                            y4Est -= err / dErr;
+                        }
+                        u = mix - k4 * fastTanh(y4Est);
+                    }
 
                     const float v1 = (u - v.vcf.s1) * G;
                     const float y1 = v1 + v.vcf.s1;
@@ -2399,6 +2464,13 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 dstL[n] += sample * gL;
                 dstR[n] += sample * gR;
             }
+            v.vcf.s1 = flushDenormal(v.vcf.s1);
+            v.vcf.s2 = flushDenormal(v.vcf.s2);
+            v.vcf.s3 = flushDenormal(v.vcf.s3);
+            v.vcf.s4 = flushDenormal(v.vcf.s4);
+            v.pinkB0 = flushDenormal(v.pinkB0);
+            v.pinkB1 = flushDenormal(v.pinkB1);
+            v.pinkB2 = flushDenormal(v.pinkB2);
         }
 
         // Update global mod caches for next chunk
