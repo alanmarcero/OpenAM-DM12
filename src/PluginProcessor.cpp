@@ -742,10 +742,8 @@ void OpenAmDm12Processor::prepareToPlay(double sampleRate, int samplesPerBlock)
     const int qualIdx = rt.zeroLatencyMode ? 0 : (isNonRealtime() ? rt.offlineQuality : rt.realtimeQuality);
     const int osFactor = (qualIdx == 2) ? 4 : ((qualIdx == 1) ? 2 : 1);
     engine_.setOversamplingFactor(osFactor);
-    const int effLimMode = (rt.zeroLatencyMode && rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead))
-        ? static_cast<int>(suite::SafetyLimiter::Mode::Brickwall)
-        : rt.limiterMode;
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(effLimMode));
+    const auto effLimMode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
+    safetyLimiter_.setMode(effLimMode);
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
     safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
 
@@ -879,10 +877,8 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
     const int osFactor = (qualIdx == 2) ? 4 : ((qualIdx == 1) ? 2 : 1);
     engine_.setOversamplingFactor(osFactor);
 
-    const int effLimMode = (rt.zeroLatencyMode && rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead))
-        ? static_cast<int>(suite::SafetyLimiter::Mode::Brickwall)
-        : rt.limiterMode;
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(effLimMode));
+    const auto effLimMode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
+    safetyLimiter_.setMode(effLimMode);
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
     safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
 
@@ -2516,8 +2512,8 @@ void OpenAmDm12Processor::applyExtendedSettings(const suite::ExtendedSettings &s
     // Update desired latency immediately for non-audio inspection too
     const int qualIdx = settings.rt.zeroLatencyMode ? 0 : (isNonRealtime() ? settings.rt.offlineQuality : settings.rt.realtimeQuality);
     const int osLat = (qualIdx == 2) ? 6 : ((qualIdx == 1) ? 4 : 0);
-    const int limLat = (!settings.rt.zeroLatencyMode && settings.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead))
-        ? suite::SafetyLimiter::kLookaheadSamples : 0;
+    const int limLat = suite::SafetyLimiter::latencyForMode(
+        suite::SafetyLimiter::effectiveMode(settings.rt.limiterMode, settings.rt.zeroLatencyMode));
     const int totalLat = osLat + limLat;
     desiredLatencySamples_.store(totalLat, std::memory_order_release);
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr && juce::MessageManager::getInstance()->isThisTheMessageThread()) {
