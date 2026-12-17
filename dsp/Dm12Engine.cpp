@@ -253,6 +253,9 @@ void Dm12Engine::prepare(double sampleRate, int /*maxBlockSize*/)
     sampleRate_ = (sampleRate > 8000.0 && sampleRate <= 384000.0) ? sampleRate : 48000.0;
     invSampleRate_ = static_cast<float>(1.0 / sampleRate_);
     dcCoeff_ = static_cast<float>(std::exp(-2.0 * 3.14159265358979323846 * 5.0 / sampleRate_));
+    const float boostG = std::tan(kPi * 110.0f * invSampleRate_);
+    boostA_ = boostG / (1.0f + boostG);
+    cachedEffHpf_ = -1.0f;
     updateNoiseCoeffs();
     reset();
 }
@@ -2437,16 +2440,19 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                         const float G4 = G2 * G2;
                         const float S = (1.0f - G) * (G3 * v.vcf.s1 + G2 * v.vcf.s2 + G * v.vcf.s3 + v.vcf.s4);
                         float y4Est = (G4 * mix + S) / (1.0f + k4 * G4);
+                        float th = 0.0f;
+                        bool converged = false;
                         for (int it = 0; it < 2; ++it) {
-                            const float th = fastTanh(y4Est);
+                            th = fastTanh(y4Est);
                             const float err = y4Est - G4 * (mix - k4 * th) - S;
                             if (std::abs(err) < 1e-6f) {
+                                converged = true;
                                 break;
                             }
                             const float dErr = 1.0f + k4 * G4 * fastTanhDeriv(y4Est);
                             y4Est -= err / dErr;
                         }
-                        u = mix - k4 * fastTanh(y4Est);
+                        u = mix - k4 * (converged ? th : fastTanh(y4Est));
                     }
 
                     const float v1 = (u - v.vcf.s1) * G;
@@ -2557,12 +2563,17 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             boostStateL_ = 0.0f;
             boostStateR_ = 0.0f;
         }
-        const float hpfHz = 20.0f * std::pow(200.0f, effHpf);
-        const float hpfG = std::tan(kPi * std::min(hpfHz, static_cast<float>(sampleRate_) * 0.4f) * invSampleRate_);
-        const float hpfA = hpfG / (1.0f + hpfG);
-
-        const float boostG = std::tan(kPi * 110.0f * invSampleRate_);
-        const float boostA = boostG / (1.0f + boostG);
+        float hpfA = 0.0f;
+        if (hpfActive) {
+            if (effHpf != cachedEffHpf_) {
+                cachedEffHpf_ = effHpf;
+                const float hpfHz = 20.0f * std::pow(200.0f, effHpf);
+                const float hpfG = std::tan(kPi * std::min(hpfHz, static_cast<float>(sampleRate_) * 0.4f) * invSampleRate_);
+                cachedHpfA_ = hpfG / (1.0f + hpfG);
+            }
+            hpfA = cachedHpfA_;
+        }
+        const float boostA = boostA_;
         const float masterGain = masterVolumeSmooth_ * masterVolumeSmooth_ * 1.35f;
 
         for (int n = 0; n < chunk; ++n) {
@@ -2620,6 +2631,13 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             peakL = std::max(peakL, std::abs(mainL[offset + n]));
             peakR = std::max(peakR, std::abs(mainR[offset + n]));
         }
+
+        hpfStateL_ = flushDenormal(hpfStateL_);
+        hpfStateR_ = flushDenormal(hpfStateR_);
+        boostStateL_ = flushDenormal(boostStateL_);
+        boostStateR_ = flushDenormal(boostStateR_);
+        dcOutL_ = flushDenormal(dcOutL_);
+        dcOutR_ = flushDenormal(dcOutR_);
 
         telemetry_.activeVoiceCount = activeCount;
         telemetry_.lfo1Value = gLfo1;
