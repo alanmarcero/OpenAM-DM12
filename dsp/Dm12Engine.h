@@ -368,6 +368,9 @@ private:
     double sampleRate_ = 48000.0;
     float invSampleRate_ = 1.0f / 48000.0f;
     float dcCoeff_ = 0.999345f;
+    float boostA_ = 0.00715f;
+    float cachedEffHpf_ = -1.0f;
+    float cachedHpfA_ = 0.0f;
     int oversampleFactor_ = 1; // 1, 2, or 4
     bool builtInSoftClip_ = true;
 
