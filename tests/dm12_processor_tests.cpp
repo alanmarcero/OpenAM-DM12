@@ -273,6 +273,14 @@ void testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(const juce::File &tmpDir)
     proc.prepareToPlay(48000.0, 256);
     check(proc.getLatencySamples() == 0, "Zero Latency Mode + SoftClip must report 0 PDC");
 
+    ext.rt.zeroLatencyMode = true;
+    ext.rt.limiterMode = 3; // Lookahead demoted to Brickwall
+    proc.applyExtendedSettings(ext);
+    check(proc.getLatencySamples() == 0, "Zero Latency Mode + Lookahead must report 0 PDC");
+    ext.rt.limiterMode = 99; // Out-of-range clamped to Lookahead before zero-latency demotion
+    proc.applyExtendedSettings(ext);
+    check(proc.getLatencySamples() == 0, "Zero Latency Mode + clamped limiterMode=99 must report 0 PDC");
+
     // 2. MIDI Out: incoming DAW note must NOT be echoed back as a duplicate note!
     proc.selectBankAndSlot(0, 0);
     proc.setRawParamFromUi(dm12::P_ARP_ON, 0);
