@@ -114,7 +114,7 @@ public:
         g.drawRect(getLocalBounds().toFloat(), 1.5f);
         g.setColour(theme_.ink);
         g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        g.drawText(pluginName_.toUpperCase() + " — EXTENDED SETTINGS", 12, 8, 420, 24, juce::Justification::centredLeft);
+        g.drawText(pluginName_.toUpperCase() + " - EXTENDED SETTINGS", 12, 8, 420, 24, juce::Justification::centredLeft);
     }
 
     void resized() override

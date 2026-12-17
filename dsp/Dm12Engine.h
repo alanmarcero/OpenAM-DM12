@@ -12,6 +12,11 @@ namespace dm12 {
 
 constexpr int MAX_VOICES = 36;
 constexpr int MAX_CHORD_NOTES = 12;
+constexpr int MAX_ARP_NOTES = 128;
+constexpr int NUM_ARP_PATTERNS = 32;
+constexpr int MAX_ARP_PATTERN_STEPS = 32;
+constexpr uint8_t ARP_GATE_REST = 0;
+constexpr uint8_t ARP_GATE_TIE = 255;
 
 struct Telemetry {
     std::array<float, MAX_VOICES> voiceLevels{};
@@ -46,6 +51,16 @@ struct ChordMemory {
     ChordMemory();
 };
 
+struct ArpStep {
+    uint8_t velocity = 100; // 0 = rest, 1..127 = % of played velocity (100 = 1.0x)
+    uint8_t gate = 100;     // 0 = rest, 1..200 = % of P_ARP_GATE, 255 = tie
+};
+
+struct ArpPattern {
+    uint8_t length = 16; // 1..32
+    std::array<ArpStep, MAX_ARP_PATTERN_STEPS> steps{};
+};
+
 struct MidiOutNoteEvent {
     int sampleOffset = 0;
     int midiNote = 60;
@@ -76,6 +91,8 @@ public:
 
     void setOctaveShift(int octaves) noexcept; // -2..+2
     int octaveShift() const noexcept { return octaveShift_; }
+    void setGlobalTranspose(int semitones) noexcept; // -48..+48
+    int globalTranspose() const noexcept { return globalTranspose_; }
 
     void setHostTempo(double bpm, bool hostPlaying) noexcept;
     double effectiveBpm() const noexcept;
@@ -118,6 +135,10 @@ public:
     ChordMemory &chordMemory() noexcept { return chordMem_; }
     const ChordMemory &chordMemory() const noexcept { return chordMem_; }
     void learnChordFromHeldNotes() noexcept;
+
+    static const ArpPattern &presetArpPattern(int index) noexcept; // 0..31
+    const ArpPattern &userArpPattern(int index) const noexcept;    // 0..31
+    void setUserArpPattern(int index, const ArpPattern &pattern) noexcept;
 
     // MIDI & performance input (audio-thread safe, zero allocation)
     void noteOn(int midiNote, float velocity01, int midiChannel = 0);
@@ -272,6 +293,10 @@ private:
         float driftParam = 0.0f;
         float driftPhase1 = 0.0f;
         float driftPhase2 = 0.0f;
+        float driftPhase3 = 0.0f;
+        float driftPhase4 = 0.0f;
+        float latchedPitchWheel = 0.0f;
+        float latchedMpeBend = 0.0f;
         uint32_t rng = 0xA5A55A5Au;
 
         // Deterministic static analog component dispersion per voice
@@ -287,7 +312,7 @@ private:
 
         // Per-sample linear smoothing state across control chunks
         bool smoothInit = false;
-        bool lastVcf2Pole = false;
+        float lastPoleMix = 0.0f;
         float lastVcfG = 0.1f;
         float lastVcfSmallG = 0.1f;
         float lastGainL = 0.0f;
@@ -350,6 +375,9 @@ private:
     void evaluateModMatrix(const Voice &v, float lfo1Val, float lfo2Val,
                            ModAccum &out) const noexcept;
     float readModSource(const Voice &v, int src, float lfo1Val, float lfo2Val) const noexcept;
+    float effectivePitchWheel(const Voice &v) const noexcept;
+    float effectiveMpeBend(const Voice &v) const noexcept;
+    const ArpPattern *activeArpPattern(int patternIdx) const noexcept;
 
     void advanceControlSequencer(float dt);
     void advanceArpeggiator(float dt, int sampleOffsetInBlock);
@@ -387,6 +415,7 @@ private:
     float masterVolume_ = 0.85f;
     float masterVolumeSmooth_ = 0.85f;
     int octaveShift_ = 0;
+    int globalTranspose_ = 0;
     float pitchWheel_ = 0.0f;
     float pitchWheelSmooth_ = 0.0f;
     float modWheel_ = 0.0f;
@@ -450,11 +479,11 @@ private:
     bool seqStoppedOneShot_ = false;
 
     // Arpeggiator state
-    std::array<int, 128> arpHeldNotes_{};
-    std::array<float, 128> arpHeldVels_{};
+    std::array<int, MAX_ARP_NOTES> arpHeldNotes_{};
+    std::array<float, MAX_ARP_NOTES> arpHeldVels_{};
     int arpHeldCount_ = 0;
-    std::array<int, 128> arpSeqNotes_{};
-    std::array<float, 128> arpSeqVels_{};
+    std::array<int, MAX_ARP_NOTES> arpSeqNotes_{};
+    std::array<float, MAX_ARP_NOTES> arpSeqVels_{};
     int arpSeqCount_ = 0;
     int arpSeqPos_ = 0;
     int arpChordOctPos_ = 0;
@@ -465,8 +494,9 @@ private:
     int arpPlayingCount_ = 0;
     uint32_t arpRng_ = 0x5EED1234u;
 
-    // Chord / Poly-Chord memory
+    // Chord / Poly-Chord memory & independent User arp patterns (33..64)
     ChordMemory chordMem_;
+    std::array<ArpPattern, NUM_ARP_PATTERNS> userArpPatterns_{};
 
     // Noise generator sample-rate-invariant pink-filter coefficients (at osSampleRate)
     float pinkA0_ = 0.9970f, pinkA1_ = 0.9850f, pinkA2_ = 0.9500f;

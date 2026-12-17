@@ -1,6 +1,6 @@
 # OpenAM-DM12
 
-Clean-room 36-voice JUCE 8 analog-modeled polyphonic synthesizer plugin (**VST3, CLAP, AU on macOS, LV2 on Linux, and Low-Latency Standalone**) modeled on the Behringer DeepMind 12 architecture. It comes pre-loaded with 128 original clean-room patches stored in native DeepMind 12 `.syx` format and loads official Behringer DeepMind 12 `.syx` banks and `.zip` archives directly with bit-exact parameter and SysEx compatibility.
+Clean-room 36-voice JUCE 8 analog-modeled polyphonic synthesizer plugin (**VST3, CLAP, AU on macOS, LV2 on Linux, and Low-Latency Standalone**) modeled on the Behringer DeepMind 12 architecture. It comes pre-loaded with 3 banks (384 slots: 128 original clean-room patches plus the two official Behringer DeepMind sound banks, `Synth Wizards` and `Retro Electro`) and loads any DeepMind 12 `.syx` bank or `.zip` archive directly with bit-exact parameter and SysEx compatibility.
 
 Unofficial project: not made, endorsed, or supported by Behringer or Music Tribe.
 
@@ -14,7 +14,7 @@ Unofficial project: not made, endorsed, or supported by Behringer or Music Tribe
 - **Dual band-limited DCOs + Pink/White Noise:**
   - **OSC 1:** PolyBLEP Sawtooth and variable-width Pulse (independently toggleable and mixable simultaneously), 16'/8'/4' range, PWM modulation (`Manual`, `LFO 1/2`, `VCA/VCF/MOD Env`), Pitch Mod (routing to `OSC1+2` or `OSC1 Only`), Aftertouch/Mod Wheel pitch mod, and optional Key-Down phase reset.
   - **OSC 2:** PolyBLEP symmetric split-pulse **Tone-Modulated Square** (up to 60% half-cycle pulse interrupt), 16'/8'/4' range, `-12..+12` semitone pitch offset, independent level, and **Hard Sync** to OSC 1 with subsample PolyBLEP discontinuity correction.
-- **Analog-modeled VCF, HPF, Bass Boost, Oversampling & Safety Limiter:** Zero-delay-feedback (TPT) switchable `24 dB/oct` 4-pole ladder and `12 dB/oct` 2-pole SVF low-pass filter with nonlinear feedback saturation, musical self-oscillation, positive/negative (`INVERT`) envelope polarity, velocity sensitivity, LFO/AT/MW/Pitch-Bend modulation, calibrated 1:1 keyboard tracking, global `6 dB/oct` HPF, warm `BASS BOOST` low-shelf, selectable **1x / 2x / 4x Realtime & Offline (`isNonRealtime()`) Oversampling** with DAW PDC reporting, optional stereo Aux multi-out buses (3–4, 5–6), and a built-in **Safety Limiter** (`Off / SoftClip / Brickwall / Lookahead`).
+- **Analog-modeled VCF, HPF, Bass Boost, Oversampling & Safety Limiter:** Zero-delay-feedback (TPT) shared 4-pole (`24 dB/oct`) OTA-cascade low-pass filter with per-stage `tanh` saturation, click-free shared 2-pole (`12 dB/oct`) tap, musical self-oscillation, VCA soft saturation, positive/negative (`INVERT`) envelope polarity, velocity sensitivity, LFO/AT/MW/Pitch-Bend modulation, calibrated 1:1 keyboard tracking, global `6 dB/oct` HPF, warm `BASS BOOST` low-shelf, selectable **1x / 2x / 4x Realtime & Offline (`isNonRealtime()`) Oversampling** with DAW PDC reporting, optional stereo Aux multi-out buses (3–4, 5–6), and a built-in **Safety Limiter** (`Off / SoftClip / Brickwall / Lookahead`).
 - **3 Variable-Curve ADSR Envelopes (`VCA`, `VCF`, `MOD`):** Continuous `Attack`, `Decay`, `Sustain`, and `Release` curve shaping (concave exponential through linear to convex reverse-exponential) edited directly from the front-panel ADSR faders via the cyan `CURVES` toggle, plus `Key / LFO 1 / LFO 2 / Loop / Ctrl Seq` trigger sources and `Mono / Re-Trig / Legato / One-Shot` modes.
 - **2 LFOs + 8-Slot Modulation Matrix:** All 7 LFO shapes (`Sine`, `Triangle`, `Square`, `Ramp Up`, `Ramp Down`, `S&H`, `S&G`) with clickable dual 7-LED waveform selector, `Delay/Fade-In`, `Slew Rate`, `Key Sync`, `Arp/Host Sync`, and `Poly / Mono / 254-step Phase Spread`. The 8-slot Mod Matrix evaluates all 24 sources (`0..24`) and synth destinations (`1..77`, `130..132`) including meta-modulation (`Mod 1..8 Depth`).
 - **Arpeggiator, 32-Step Control Sequencer, Chord Memory & Sample-Accurate MIDI Out:** 11-mode Arpeggiator (`20..275 BPM` or DAW host tempo sync, 1–6 octaves, Gate, Swing, Hold, Key Sync, Tap Tempo, 32 built-in patterns), interactive 32-step bipolar Control Sequencer with skip steps and slew smoothing, learnable `CHORD` and per-key `POLY CHORD` memory, sample-accurate MIDI Output (without echoing incoming DAW notes), and drag-to-DAW **WAV & MIDI** clip export.
@@ -39,11 +39,17 @@ Interactive 32-step bipolar Control Sequencer with skip steps and `CURVES` envel
 
 ## Presets, SysEx, and MIDI
 
-- Ships with 128 clean-room original patches compiled into the binary (`presets/OpenAM_DM12_Factory.syx` — Pads, Poly/Brass, Basses, Leads, Arps, Sequences, Stabs, Ambient, Modular, Perc, and SFX).
+- Ships with 3 native `.syx` banks compiled into the binary (see [`presets/README.md`](presets/README.md) for hashes and licensing):
+  - `OpenAM-DM12 Factory` (`presets/OpenAM_DM12_Factory.syx` — 128 original clean-room patches across Pads, Poly/Brass, Basses, Leads, Arps, Sequences, Stabs, Ambient, Modular, Perc, and SFX).
+  - `Behringer Synth Wizards` (`presets/Behringer_Synth_Wizards.syx` — 128-slot official Behringer sound bank: 69 patches + 59 trailing `Default Program` init slots).
+  - `Behringer Retro Electro` (`presets/Behringer_Retro_Electro.syx` — 128-slot official Behringer sound bank: 64 patches + 64 trailing `Default Program` init slots).
+  - Note: Behringer does not publish the hardware's stock Factory Banks A–H (1,024 presets) on `behringer.com` or inside its desktop app, so those are not bundled.
 - Full bit-exact Behringer DeepMind 12 `.syx` support for both **Protocol v6** (`289`-byte Single Program Dump / `287`-byte Edit Buffer Dump) and **Protocol v7** (`291`-byte Single Program Dump / `289`-byte Edit Buffer Dump, 128-patch `37,248`-byte banks), including zero-allocation real-time MIDI SysEx receive.
-- Load any DeepMind 12 `.syx` bank (Factory Banks A–H, official Behringer `Synth Wizards.syx` / `Retro Electro.syx`, single program dumps, `.zip` archives) or microtuning file (`.scl`, `.kbm`, `.tun`) by:
-  - Dragging and dropping files directly onto the plugin window,
-  - Opening the Patch Browser from the toolbar or LCD patch title and clicking `Import`,
+- Load any DeepMind 12 `.syx` bank (e.g. a hardware dump of Factory Banks A–H, third-party banks, single program dumps, `.zip` archives) or microtuning file (`.scl`, `.kbm`, `.tun`) by:
+  - Clicking **`Import`** right next to the patch selector in the top toolbar,
+  - Opening the Patch & Bank Browser (toolbar patch title or LCD `[LIST]`) and clicking **`Import Bank (.syx/.zip)`** at the top of the Banks column (or **`Imp .syx`** next to the export buttons),
+  - Opening **`GLOBAL` → `IMPORT BANK`** on the LCD,
+  - Dragging and dropping `.syx`, `.zip`, or folders directly onto the plugin window,
   - Placing `.syx` or `.zip` banks in `~/Documents/OpenAM-DM12/Banks` (auto-discovered on launch), or
   - Sending live MIDI SysEx program / edit-buffer dumps directly to the plugin.
 - Export single patches (`.syx`) or full banks (`.syx` / `.zip`), and control parameters via grouped DAW APVTS automation, 14-bit MIDI NRPN (`CC 99/98/6/38`), RPN (`0,0` / `0,6`), MIDI Program Change + Bank Select (`CC 0/32`), and Wiggle-learned MIDI CCs.
@@ -59,8 +65,9 @@ Because OpenAM-DM12 is a clean-room implementation without proprietary firmware 
 | Signed `int8_t` Pitch Bend Up/Down (`-24..+24`), OSC 2 Pitch (`-12..+12` st), OSC 2 split-pulse Tone Mod (up to 60% half-cycle) | Documented and measured | Behringer DeepMind 12 Manual §8.3.6–§8.3.7 and verified against official v7 `.syx` dumps. |
 | 14-bit NRPN map, 14 Portamento modes, 11 Arp modes, 32-step Ctrl Seq skip-step (`0`) | Documented | Behringer DeepMind 12 Manual Ch. 17; verified in `dm12_engine_tests`. |
 | 36-voice pool, Unison expansion, 1x/2x/4x oversampling, MPE, microtuning, studio workflow suite | Clean-room extension | Expanded from 12 hardware voices to 36 pre-allocated lock-free voices with zero audio-thread allocation. |
-| ZDF/TPT 4-pole (`24 dB`) / 2-pole (`12 dB`) VCF saturation & self-oscillation | Estimated | Clean-room nonlinear TPT ladder and SVF calibrated for musical self-oscillation and 1:1 keyboard tracking. |
-| Variable-curve ADSR time table (`1.2 ms–18 s`) & rational curve warp | Estimated | Smooth monotonic concave-to-convex curve shaping modeled from manual envelope diagrams. |
+| Shared 4-pole OTA-cascade ZDF VCF (`24 dB` / `12 dB` tap) & VCA saturation | Estimated (clean-room) | Per-stage implicit `tanh` OTA integrators with shared 2-pole tap (smooth crossfade) and VCA soft saturation, calibrated for self-oscillation and 1:1 keyboard tracking. |
+| Envelope time ranges (`0.5 ms–32 s` A/D, `1 ms–32 s` R) & LFO rate/delay (`0.041–65.4 Hz`, up to `1280 Hz` modulated; `0–6.59 s` delay) | Documented / measured | LFO rate/delay ranges from Behringer DeepMind 12 User Manual; envelope sub-ms min AD and 32 s max A/R from *Sound On Sound* (Dec 2016) hardware measurement. |
+| Envelope curve warp, sustain slope & 32 preset arp patterns (+ 32 independent User slots) | Estimated (clean-room) | Smooth rational concave-to-convex curve warp and quadratic exponential sustain slope; 1–32 step velocity/gate/rest/tie arp pattern model per manual (factory Preset 1–32 step grids are not published in the manual). |
 | Voice/Param drift waveforms & Bass Boost low-shelf (`+6 dB @ 110 Hz`) | Estimated | Calibrated by ear and automated spectral assertions in `dm12_engine_tests`. |
 | 4 TC Electronic / Klark Teknik FX engines | Intentionally skipped | Dry analog synth path only; FX bytes `165..222` preserved losslessly for `.syx` round-trip. |
 
@@ -89,6 +96,6 @@ ctest --test-dir build-tests --output-on-failure
 
 ## License
 
-Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Bundled UI fonts (`Michroma`, `Archivo`, `Jost`, `JetBrains Mono`) are licensed under the SIL Open Font License 1.1 (see `fonts/`).
+Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Bundled UI fonts (`Michroma`, `Archivo`, `Jost`, `JetBrains Mono`) are licensed under the SIL Open Font License 1.1 (see `fonts/`). The two bundled official Behringer `.syx` sound banks (`presets/Behringer_Synth_Wizards.syx` and `presets/Behringer_Retro_Electro.syx`) are excluded from the MPL-2.0 source-code grant (see [`presets/README.md`](presets/README.md)).
 
 Behringer, DeepMind 12, TC Electronic, and Klark Teknik are trademarks of Music Tribe Global Brands Ltd. and are used solely for factual reference.

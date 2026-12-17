@@ -104,6 +104,7 @@ void testStateCompareChordMemoryAndNoHostGestures(const juce::File &tmpDir)
     cm.polyIntervals[0] = {0, 7, 14};
     proc.setChordMemoryFromUi(cm);
     proc.setChordEnabled(true);
+    proc.setGlobalTranspose(-7);
     proc.setCompareActive(true);
     check(proc.isCompareActive(), "Compare should be active");
     check(proc.getRawParam(dm12::P_VCF_FREQ) == storedFx.get(dm12::P_VCF_FREQ),
@@ -130,6 +131,9 @@ void testStateCompareChordMemoryAndNoHostGestures(const juce::File &tmpDir)
     check(gc.gesturesStarted == 0 && gc.gesturesEnded == 0,
           "setStateInformation must NEVER emit host change gestures");
     check(proc2.isCompareActive(), "COMPARE active state must round-trip");
+    check(proc2.getGlobalTranspose() == -7, "Global transpose must survive DAW state recall");
+    proc2.setGlobalTranspose(99);
+    check(proc2.getGlobalTranspose() == 48, "Global transpose must clamp to +48 in processor");
     proc2.setCompareActive(false); // Switch back to Edited patch!
     check(proc2.getRawParam(dm12::P_VCF_FREQ) == 77 && proc2.getRawParam(dm12::P_VCF_RES) == 199,
           "Edited patch under COMPARE must survive getStateInformation -> setStateInformation intact");
@@ -234,11 +238,18 @@ void testAbUndoLockRandomizeMutateAndSections(const juce::File &tmpDir)
     check(proc.getRawParam(dm12::P_ENV2_A) == 91 && proc.getRawParam(dm12::P_ENV2_S_CURVE) == 195,
           "Cross-Env paste must copy all 9 Env bytes including SUS_CURVE");
 
-    // 5. PatchBankManager FNV-1a dedup check
+    // 5. PatchBankManager bundled factory banks & FNV-1a contentHash check (preserved across rescan)
+    proc.rescanUserBanks();
     const auto &mgr = proc.patchBankManager();
     const auto allPatches = mgr.query({});
-    check(mgr.banks().size() >= 1 && allPatches.size() == 128,
-          "PatchBankManager must expose all 128 factory patches");
+    check(mgr.banks().size() == 3 && allPatches.size() == 384,
+          "PatchBankManager must expose all 384 bundled factory slots across 3 banks (got "
+          + juce::String(static_cast<int>(mgr.banks().size())) + " banks / "
+          + juce::String(static_cast<int>(allPatches.size())) + " patches)");
+    for (int b = 0; b < 3; ++b) {
+        check(proc.isBankFactory(b) && proc.getBankSize(b) == 128,
+              "Bundled bank " + juce::String(b) + " must remain a 128-slot factory bank after rescan");
+    }
     for (const auto &rec : allPatches) {
         check(rec.contentHash != 0, "Every indexed patch must have non-zero FNV-1a contentHash");
     }

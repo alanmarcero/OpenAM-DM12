@@ -194,7 +194,10 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     const auto stored = proc.getStoredProgramCopy();
     const int bankIdx = proc.getCurrentBankIndex();
     const int slotIdx = proc.getCurrentSlotIndex();
-    const char bankLetter = static_cast<char>('A' + (bankIdx % 8));
+    const int safeBank = std::max(0, bankIdx);
+    const juce::String bankPrefix = (safeBank < 26)
+        ? juce::String::charToString(static_cast<juce::juce_wchar>('A' + safeBank))
+        : ("B" + juce::String(safeBank + 1));
 
     const auto topBar = glass.removeFromTop(14.0f);
     g.setColour(kLcdInk);
@@ -203,8 +206,9 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     g.setColour(kLcdBgTop);
 
     const juce::String star = proc.isProgramModified() ? "*" : " ";
-    const juce::String slotStr = juce::String::formatted("%c-%02d%s%s",
-        bankLetter, slotIdx + 1, star.toRawUTF8(), prog.name().c_str());
+    // Avoid juce::String::formatted("%s", const char*): Windows _vsnwprintf reads %s as UTF-16LE.
+    const juce::String slotStr = bankPrefix + "-" + juce::String(slotIdx + 1).paddedLeft('0', 2)
+                               + star + juce::String(prog.name());
     g.drawText(slotStr, topBar.reduced(3.0f, 0.0f), juce::Justification::centredLeft, true);
 
     g.setFont(Fonts::instance().makeMono(7.5f));
@@ -456,9 +460,10 @@ void drawCtrlSeqScreen(juce::Graphics &g, juce::Rectangle<float> glass,
                    bot.reduced(2.0f, 0.0f), juce::Justification::centredLeft, true);
     } else {
         const int selStep = std::clamp(state.selectedRow, 0, 31);
-        g.drawText(juce::String::formatted("STEP %02d: %s  (R-CLK SKIP)",
-                   selStep + 1, dm12::formatParamValue(dm12::P_SEQ_STEP1 + selStep, proc.getRawParam(dm12::P_SEQ_STEP1 + selStep)).c_str()),
-                   bot.reduced(2.0f, 0.0f), juce::Justification::centredLeft, true);
+        const juce::String stepTxt = "STEP " + juce::String(selStep + 1).paddedLeft('0', 2) + ": "
+            + dm12::formatParamValue(dm12::P_SEQ_STEP1 + selStep, proc.getRawParam(dm12::P_SEQ_STEP1 + selStep))
+            + "  (R-CLK SKIP)";
+        g.drawText(stepTxt, bot.reduced(2.0f, 0.0f), juce::Justification::centredLeft, true);
     }
 }
 
@@ -555,7 +560,13 @@ void drawMenuListScreen(juce::Graphics &g, juce::Rectangle<float> glass,
                 case 1: valStr = proc.isPitchBendHeldOnly() ? "HELD" : "ALL"; break;
                 case 2: valStr = "PRESS +/YES"; break;
                 case 3: valStr = juce::String(proc.getOctaveShift()); break;
+                case 7: {
+                    const int gt = proc.getGlobalTranspose();
+                    valStr = (gt > 0 ? "+" : "") + juce::String(gt) + " st";
+                    break;
+                }
                 case 4: valStr = "OPEN LIST"; break;
+                case 8: valStr = ".SYX/.ZIP"; break;
                 case 5: valStr = "RESCAN"; break;
                 case 6: valStr = "ALL OFF"; break;
                 case 10: valStr = "SAVE USER"; break;
@@ -723,7 +734,9 @@ std::vector<LcdMenuItem> Dm12LcdState::getMenuItemsForCurrentPage() const
                 {"PBEND MODE",  -1, 1},
                 {"LEARN CHRD",  -1, 2},
                 {"OCTAVE",      -1, 3},
+                {"TRANSPOSE",   -1, 7},
                 {"PRESETS",     -1, 4},
+                {"IMPORT BANK", -1, 8},
                 {"RESCAN SYX",  -1, 5},
                 {"MIDI PANIC",  -1, 6},
             };
@@ -1027,6 +1040,20 @@ bool handleLcdMouseDrag(juce::Point<float> pos,
     return true;
 }
 
+namespace {
+
+bool isGlobalTransposeSelected(const Dm12LcdState &state)
+{
+    const auto items = state.getMenuItemsForCurrentPage();
+    if (items.empty()) {
+        return false;
+    }
+    const size_t idx = static_cast<size_t>(std::clamp(state.selectedRow, 0, static_cast<int>(items.size()) - 1));
+    return items[idx].customAction == 7;
+}
+
+} // namespace
+
 void adjustSelectedLcdItem(OpenAmDm12Processor &proc, Dm12LcdState &state, int deltaSteps)
 {
     if (deltaSteps == 0) {
@@ -1037,7 +1064,13 @@ void adjustSelectedLcdItem(OpenAmDm12Processor &proc, Dm12LcdState &state, int d
         return;
     }
     const int off = state.getSelectedParamOffset(proc);
-    if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
+    if (off < 0) {
+        if (isGlobalTransposeSelected(state)) {
+            proc.setGlobalTranspose(proc.getGlobalTranspose() + deltaSteps);
+        }
+        return;
+    }
+    if (off >= dm12::RAW_PROGRAM_SIZE) {
         return;
     }
     const auto &m = dm12::paramMeta(off);
@@ -1056,7 +1089,13 @@ void setSelectedLcdItemNorm(OpenAmDm12Processor &proc, Dm12LcdState &state, floa
 {
     const float c = std::clamp(norm01, 0.0f, 1.0f);
     const int off = state.getSelectedParamOffset(proc);
-    if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
+    if (off < 0) {
+        if (isGlobalTransposeSelected(state)) {
+            proc.setGlobalTranspose(static_cast<int>(std::lround(-48.0f + c * 96.0f)));
+        }
+        return;
+    }
+    if (off >= dm12::RAW_PROGRAM_SIZE) {
         return;
     }
     const auto &m = dm12::paramMeta(off);

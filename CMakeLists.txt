@@ -11,6 +11,7 @@ if(APPLE)
 endif()
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_options(/utf-8)
 endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
@@ -46,10 +47,15 @@ if(OPENAMDM12_BUILD_TESTS)
         target_compile_options(dm12_sysex_tests PRIVATE -O2 -Wall -Wextra -Wshadow)
         target_compile_options(dm12_engine_tests PRIVATE -O2 -Wall -Wextra -Wshadow)
     endif()
+    set(OPENAMDM12_BUNDLED_BANKS
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Synth_Wizards.syx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Retro_Electro.syx"
+    )
     add_test(NAME dm12_sysex_tests
-             COMMAND dm12_sysex_tests "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx")
+             COMMAND dm12_sysex_tests ${OPENAMDM12_BUNDLED_BANKS})
     add_test(NAME dm12_engine_tests
-             COMMAND dm12_engine_tests "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx")
+             COMMAND dm12_engine_tests ${OPENAMDM12_BUNDLED_BANKS})
 endif()
 
 option(OPENAMDM12_BUILD_PLUGIN "Build JUCE 8 VST3 / AU / LV2 / CLAP / Standalone plugin" ON)
@@ -116,7 +122,9 @@ if(OPENAMDM12_BUILD_PLUGIN)
         fonts/OFL-Archivo.txt
         fonts/OFL-Jost.txt
         fonts/OFL-JetBrainsMono.txt
-        presets/OpenAM_DM12_Factory.syx)
+        presets/OpenAM_DM12_Factory.syx
+        presets/Behringer_Synth_Wizards.syx
+        presets/Behringer_Retro_Electro.syx)
 
     set(OPENAMDM12_PLUGIN_SOURCES
         src/PluginProcessor.cpp

@@ -226,6 +226,8 @@ public:
     void setChordMemoryFromUi(const dm12::ChordMemory &cm);
     void setPitchBendHeldOnly(bool heldOnly);
     bool isPitchBendHeldOnly() const noexcept { return pbHeldOnly_.load(std::memory_order_relaxed); }
+    void setGlobalTranspose(int semitones);
+    int getGlobalTranspose() const noexcept { return globalTranspose_.load(std::memory_order_relaxed); }
 
     // Live UI telemetry snapshot (wait-free TripleBuffer read)
     Dm12UiTelemetry getFullTelemetrySnapshot() noexcept;
@@ -380,6 +382,7 @@ private:
     std::atomic<bool> chordEnabled_{false};
     std::atomic<bool> polyChordEnabled_{false};
     std::atomic<bool> pbHeldOnly_{false};
+    std::atomic<int> globalTranspose_{0};
     std::atomic<int> octaveShiftCache_{0};
     std::atomic<float> masterVolCache_{0.85f};
     double lastTapTimeSec_ = 0.0;

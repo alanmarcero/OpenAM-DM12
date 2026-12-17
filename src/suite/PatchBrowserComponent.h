@@ -132,7 +132,12 @@ public:
         auditionBtn_.setClickingTogglesState(true);
         addAndMakeVisible(auditionBtn_);
 
-        // Left pane: Bank & Playlist list
+        // Left pane: Import Bank CTA + Bank & Playlist list
+        importBankBtn_.setButtonText("Import Bank (.syx/.zip)");
+        importBankBtn_.setTooltip("Import DeepMind 12 .syx bank, .zip archive, or .scl/.kbm/.tun file (or drag & drop anywhere)");
+        importBankBtn_.onClick = [this]() { if (cb_.onImportFiles) cb_.onImportFiles(); };
+        addAndMakeVisible(importBankBtn_);
+
         bankModel_.owner = this;
         bankList_.setModel(&bankModel_);
         bankList_.setRowHeight(24);
@@ -210,7 +215,8 @@ public:
         wireBtn(mutFullBtn_, "Rand", [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(1.00f); });
         wireBtn(copyBtn_, "Copy", [this]() { if (cb_.onCopyPatch) cb_.onCopyPatch(); });
         wireBtn(pasteBtn_, "Paste", [this]() { if (cb_.onPastePatch) cb_.onPastePatch(); });
-        wireBtn(importBtn_, "Import", [this]() { if (cb_.onImportFiles) cb_.onImportFiles(); });
+        wireBtn(importBtn_, "Imp .syx", [this]() { if (cb_.onImportFiles) cb_.onImportFiles(); });
+        importBtn_.setTooltip("Import .syx / .zip bank or microtuning file");
         wireBtn(exportSyxBtn_, "Exp .syx", [this]() { if (cb_.onExportSyx) cb_.onExportSyx(); });
         wireBtn(exportZipBtn_, "Exp .zip", [this]() { if (cb_.onExportZip) cb_.onExportZip(); });
 
@@ -220,6 +226,11 @@ public:
     void setTheme(const ToolbarTheme &t)
     {
         theme_ = t;
+        const juce::Colour ctaInk = (t.accent.getPerceivedBrightness() > 0.6f) ? juce::Colour(0xff0b0d10) : t.ink;
+        importBankBtn_.setColour(juce::TextButton::buttonColourId, t.accent);
+        importBankBtn_.setColour(juce::TextButton::buttonOnColourId, t.accent.brighter(0.1f));
+        importBankBtn_.setColour(juce::TextButton::textColourOffId, ctaInk);
+        importBankBtn_.setColour(juce::TextButton::textColourOnId, ctaInk);
         repaint();
     }
 
@@ -234,6 +245,18 @@ public:
     {
         rebuildBankRows();
         refreshFilteredList();
+    }
+
+    void selectBankById(const juce::String &bankId)
+    {
+        if (bankId.isEmpty())
+            return;
+        for (size_t i = 0; i < bankRows_.size(); ++i) {
+            if (bankRows_[i].kind == BankNavRow::Kind::Bank && bankRows_[i].id == bankId) {
+                bankList_.selectRow(static_cast<int>(i));
+                return;
+            }
+        }
     }
 
     bool autoAuditionEnabled() const noexcept { return auditionBtn_.getToggleState(); }
@@ -316,6 +339,9 @@ public:
         g.setFont(juce::FontOptions(11.0f));
         const juce::String countTxt = juce::String(static_cast<int>(filtered_.size())) + " patches";
         g.drawText(countTxt, 250, 10, 140, 20, juce::Justification::centredLeft);
+
+        g.drawText("Drop .syx / .zip banks anywhere", 390, 10, std::max(0, getWidth() - 480), 20,
+                   juce::Justification::centredRight, true);
     }
 
     void resized() override
@@ -349,6 +375,8 @@ public:
         r.removeFromRight(8);
         auto center = r;
 
+        importBankBtn_.setBounds(left.removeFromTop(26));
+        left.removeFromTop(4);
         auto leftFoot2 = left.removeFromBottom(22);
         left.removeFromBottom(3);
         auto leftFoot = left.removeFromBottom(24);
@@ -738,7 +766,7 @@ private:
     BankListModel bankModel_;
     juce::ListBox bankList_{"Banks"}, patchList_{"Patches"};
     juce::TextButton closeBtn_, favOnlyBtn_, hideDupBtn_, auditionBtn_;
-    juce::TextButton bankUpBtn_, bankDownBtn_, addBankBtn_, addPlaylistBtn_, renBankBtn_, delBankBtn_;
+    juce::TextButton importBankBtn_, bankUpBtn_, bankDownBtn_, addBankBtn_, addPlaylistBtn_, renBankBtn_, delBankBtn_;
     juce::TextEditor searchBox_, nameEdit_, authorEdit_, notesEdit_, tagsEdit_;
     juce::ComboBox catBox_, tagBox_, saveCatBox_;
     juce::TextButton saveMetaBtn_, favToggleBtn_, setDefaultBtn_, addToPlBtn_;

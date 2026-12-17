@@ -418,20 +418,34 @@ void OpenAmDm12Processor::applyMidiOutEvent(const dm12::MidiOutNoteEvent &ev) no
 
 void OpenAmDm12Processor::loadFactoryBank()
 {
-    Dm12Bank factory;
-    factory.id = "factory_openam_dm12";
-    factory.name = "OpenAM-DM12 Factory";
-    factory.isFactory = true;
-    factory.programs = dm12::parseSyxBank(
-        reinterpret_cast<const uint8_t *>(BinaryData::OpenAM_DM12_Factory_syx),
-        static_cast<size_t>(BinaryData::OpenAM_DM12_Factory_syxSize));
+    auto parseBundled = [](const char *id, const char *name, const char *data, int size) {
+        Dm12Bank bank;
+        bank.id = id;
+        bank.name = name;
+        bank.isFactory = true;
+        bank.programs = dm12::parseSyxBank(reinterpret_cast<const uint8_t *>(data), static_cast<size_t>(size));
+        return bank;
+    };
+
+    Dm12Bank factory = parseBundled("factory_openam_dm12", "OpenAM-DM12 Factory",
+                                    BinaryData::OpenAM_DM12_Factory_syx, BinaryData::OpenAM_DM12_Factory_syxSize);
     if (factory.programs.empty()) {
         factory.programs.push_back(dm12::Dm12Program::initProgram());
     }
+    Dm12Bank synthWizards = parseBundled("factory_behringer_synth_wizards", "Behringer Synth Wizards",
+                                         BinaryData::Behringer_Synth_Wizards_syx, BinaryData::Behringer_Synth_Wizards_syxSize);
+    Dm12Bank retroElectro = parseBundled("factory_behringer_retro_electro", "Behringer Retro Electro",
+                                         BinaryData::Behringer_Retro_Electro_syx, BinaryData::Behringer_Retro_Electro_syxSize);
 
     std::lock_guard<std::mutex> lock(stateMutex_);
     banks_.clear();
     banks_.push_back(std::move(factory));
+    if (!synthWizards.programs.empty()) {
+        banks_.push_back(std::move(synthWizards));
+    }
+    if (!retroElectro.programs.empty()) {
+        banks_.push_back(std::move(retroElectro));
+    }
 }
 
 juce::File OpenAmDm12Processor::getUserBanksFolder() const
@@ -661,9 +675,9 @@ void OpenAmDm12Processor::rescanUserBanks()
 {
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        if (banks_.size() > 1) {
-            banks_.erase(banks_.begin() + 1, banks_.end());
-        }
+        banks_.erase(std::remove_if(banks_.begin(), banks_.end(),
+                                    [](const Dm12Bank &b) { return !b.isFactory; }),
+                     banks_.end());
     }
 
     const auto userDir = getUserBanksFolder();
@@ -755,6 +769,7 @@ void OpenAmDm12Processor::prepareToPlay(double sampleRate, int samplesPerBlock)
     engine_.setMasterVolume(masterVolCache_.load(std::memory_order_relaxed));
     engine_.setOctaveShift(octaveShiftCache_.load(std::memory_order_relaxed));
     engine_.setPitchBendHeldOnly(pbHeldOnly_.load(std::memory_order_relaxed));
+    engine_.setGlobalTranspose(globalTranspose_.load(std::memory_order_relaxed));
     engine_.chordMemory() = chordMemBuf_.read();
     engine_.chordMemory().chordEnabled = chordEnabled_.load(std::memory_order_relaxed);
     engine_.chordMemory().polyChordEnabled = polyChordEnabled_.load(std::memory_order_relaxed);
@@ -974,6 +989,7 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
     engine_.setMasterVolume(masterVolCache_.load(std::memory_order_relaxed));
     engine_.setOctaveShift(octaveShiftCache_.load(std::memory_order_relaxed));
     engine_.setPitchBendHeldOnly(pbHeldOnly_.load(std::memory_order_relaxed));
+    engine_.setGlobalTranspose(globalTranspose_.load(std::memory_order_relaxed));
     applyAudioThreadMacros();
 
     // 7. Resolve Main + optional Aux 1/2 output buffers
@@ -2340,7 +2356,7 @@ bool OpenAmDm12Processor::writeCurrentProgram(const juce::String &newName, uint8
 
     rescanUserBanks();
     for (int b = 1; b < getNumBanks(); ++b) {
-        if (getBankName(b).equalsIgnoreCase(targetBankStem)) {
+        if (!isBankFactory(b) && getBankName(b).equalsIgnoreCase(targetBankStem)) {
             selectBankAndSlot(b, savedSlot, false);
             break;
         }
@@ -2839,6 +2855,13 @@ void OpenAmDm12Processor::setPitchBendHeldOnly(bool heldOnly)
     lastSessionState_.markDirty();
 }
 
+void OpenAmDm12Processor::setGlobalTranspose(int semitones)
+{
+    globalTranspose_.store(std::clamp(semitones, -48, 48), std::memory_order_relaxed);
+    uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
+    lastSessionState_.markDirty();
+}
+
 Dm12UiTelemetry OpenAmDm12Processor::getFullTelemetrySnapshot() noexcept
 {
     return telemetryBuf_.copyLatest();
@@ -2912,6 +2935,7 @@ void OpenAmDm12Processor::getStateInformation(juce::MemoryBlock &destData)
     root.setProperty("chordOn", isChordEnabled(), nullptr);
     root.setProperty("polyChordOn", isPolyChordEnabled(), nullptr);
     root.setProperty("pbHeldOnly", isPitchBendHeldOnly(), nullptr);
+    root.setProperty("globalTranspose", getGlobalTranspose(), nullptr);
 
     const bool cmpActive = isCompareActive();
     root.setProperty("compareActive", cmpActive, nullptr);
@@ -3017,9 +3041,11 @@ void OpenAmDm12Processor::setStateInformation(const void *data, int sizeInBytes)
         const bool chordOn = static_cast<bool>(root.getProperty("chordOn", false));
         const bool polyChordOn = static_cast<bool>(root.getProperty("polyChordOn", false));
         const bool pbHeld = static_cast<bool>(root.getProperty("pbHeldOnly", false));
+        const int globalTrans = std::clamp(static_cast<int>(root.getProperty("globalTranspose", 0)), -48, 48);
         chordEnabled_.store(chordOn, std::memory_order_relaxed);
         polyChordEnabled_.store(polyChordOn, std::memory_order_relaxed);
         pbHeldOnly_.store(pbHeld, std::memory_order_relaxed);
+        globalTranspose_.store(globalTrans, std::memory_order_relaxed);
 
         dm12::ChordMemory cm;
         cm.chordEnabled = chordOn;

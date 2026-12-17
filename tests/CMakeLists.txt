@@ -13,6 +13,7 @@ add_library(dm12_dsp STATIC
 target_include_directories(dm12_dsp PUBLIC ../dsp)
 
 if(MSVC)
+    add_compile_options(/utf-8)
     target_compile_options(dm12_dsp PRIVATE /O2 /W4)
 else()
     target_compile_options(dm12_dsp PRIVATE -O2 -Wall -Wextra -Wshadow)
@@ -33,7 +34,12 @@ if(NOT MSVC)
     endforeach()
 endif()
 
+set(OPENAMDM12_BUNDLED_BANKS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/OpenAM_DM12_Factory.syx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/Behringer_Synth_Wizards.syx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/Behringer_Retro_Electro.syx"
+)
 add_test(NAME dm12_sysex_tests
-         COMMAND dm12_sysex_tests "${CMAKE_CURRENT_SOURCE_DIR}/../presets/OpenAM_DM12_Factory.syx")
+         COMMAND dm12_sysex_tests ${OPENAMDM12_BUNDLED_BANKS})
 add_test(NAME dm12_engine_tests
-         COMMAND dm12_engine_tests "${CMAKE_CURRENT_SOURCE_DIR}/../presets/OpenAM_DM12_Factory.syx")
+         COMMAND dm12_engine_tests ${OPENAMDM12_BUNDLED_BANKS})
