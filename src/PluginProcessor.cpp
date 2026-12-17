@@ -577,7 +577,7 @@ int OpenAmDm12Processor::loadBankFileInternal(const juce::File &file, bool copyT
                 continue;
             }
             juce::MemoryBlock mb;
-            stream->readIntoMemoryBlock(mb, static_cast<ssize_t>(kMaxSyxFileBytes + 1));
+            stream->readIntoMemoryBlock(mb, static_cast<juce::pointer_sized_int>(kMaxSyxFileBytes + 1));
             if (mb.getSize() == 0 || static_cast<int64_t>(mb.getSize()) > kMaxSyxFileBytes) {
                 continue;
             }

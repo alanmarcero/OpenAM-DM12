@@ -488,7 +488,7 @@ public:
             const auto target = destFolder.getChildFile(finalLeaf);
             if (auto in = std::unique_ptr<juce::InputStream>(zip.createStreamForEntry(i))) {
                 juce::MemoryBlock mb;
-                in->readIntoMemoryBlock(mb, static_cast<ssize_t>(kMaxEntryBytes + 1));
+                in->readIntoMemoryBlock(mb, static_cast<juce::pointer_sized_int>(kMaxEntryBytes + 1));
                 if (static_cast<int64_t>(mb.getSize()) > kMaxEntryBytes)
                     continue;
                 if (target.replaceWithData(mb.getData(), mb.getSize()))
