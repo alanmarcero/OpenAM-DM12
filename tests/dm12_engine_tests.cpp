@@ -731,6 +731,71 @@ void testDspRegressions()
         (void)renderSamples(eng, 8192);
         check(eng.activeVoiceCount() == 0, "MONO 48-key release of all must leave 0 active voices");
     }
+
+    // 5. Hard-sync split-pulse keeps crossed pre-sync interior edges BLEP-corrected (A4, pitch=243, tmod=200, 1x)
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        eng.setOversamplingFactor(1);
+        eng.setVintageDrift(0.0f);
+        auto p = Dm12Program::initProgram();
+        p.set(P_VCF_FREQ, 255);
+        p.set(P_VCF_RES, 0);
+        p.set(P_OSC1_SAW_EN, 0);
+        p.set(P_OSC1_PULSE_EN, 0);
+        p.set(P_OSC2_LEVEL, 255);
+        p.set(P_OSC_SYNC_EN, 1);
+        p.set(P_OSC2_TMOD_SRC, 0);
+        p.set(P_OSC2_TMOD_DEPTH, 200);
+        p.set(P_OSC2_PITCH, 243);
+        p.set(P_POLY_MODE, POLY_36);
+        eng.loadProgram(p);
+        eng.noteOn(69, 1.0f);
+        constexpr int kWarm = 4096, kN = 32768;
+        std::vector<float> bufL(kWarm + kN), bufR(kWarm + kN);
+        for (int off = 0; off < kWarm + kN; off += 256)
+            eng.render(bufL.data() + off, bufR.data() + off, 256);
+        constexpr double kPi = 3.14159265358979323846;
+        // 8192-point radix-2 FFT (Hann window) to measure total alias-to-signal ratio
+        std::vector<double> re(kN), im(kN, 0.0);
+        for (int i = 0; i < kN; ++i)
+            re[i] = double(bufL[kWarm + i]) * 0.5 * (1.0 - std::cos(2.0 * kPi * i / (kN - 1)));
+        for (int i = 1, j = 0; i < kN; ++i) {
+            int bit = kN >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) std::swap(re[i], re[j]);
+        }
+        for (int len = 2; len <= kN; len <<= 1) {
+            const double ang = -2.0 * kPi / len;
+            const double wRe = std::cos(ang), wIm = std::sin(ang);
+            for (int i = 0; i < kN; i += len) {
+                double uRe = 1.0, uIm = 0.0;
+                for (int j = 0; j < len / 2; ++j) {
+                    const double vRe = re[i + j + len / 2] * uRe - im[i + j + len / 2] * uIm;
+                    const double vIm = re[i + j + len / 2] * uIm + im[i + j + len / 2] * uRe;
+                    re[i + j + len / 2] = re[i + j] - vRe;
+                    im[i + j + len / 2] = im[i + j] - vIm;
+                    re[i + j] += vRe;
+                    im[i + j] += vIm;
+                    const double nRe = uRe * wRe - uIm * wIm;
+                    uIm = uRe * wIm + uIm * wRe;
+                    uRe = nRe;
+                }
+            }
+        }
+        double sigP = 0.0, alP = 0.0;
+        for (int k = 1; k < kN / 2; ++k) {
+            const double f = k * 48000.0 / kN;
+            if (f < 100.0 || f > 20000.0) continue;
+            const double pwr = re[k] * re[k] + im[k] * im[k];
+            const double nearest = std::round(f / 440.0) * 440.0;
+            if (nearest >= 440.0 && std::abs(f - nearest) < 25.0) sigP += pwr;
+            else alP += pwr;
+        }
+        const double asrDb = 10.0 * std::log10(alP / std::max(sigP, 1e-18));
+        check(asrDb < -50.0, "Hard-sync split-pulse alias-to-signal ratio too high: " + std::to_string(asrDb) + " dB");
+    }
 }
 
 void testRenderRealSyxBank(const std::string &path)
