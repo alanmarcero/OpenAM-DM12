@@ -774,7 +774,7 @@ void OpenAmDm12Processor::releaseResources()
 
 void OpenAmDm12Processor::reset()
 {
-    engine_.allNotesOff();
+    engine_.panic();
     safetyLimiter_.reset();
 }
 
