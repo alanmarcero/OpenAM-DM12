@@ -1,6 +1,6 @@
 # OpenAM-DM12
 
-Clean-room 36-voice JUCE 8 analog-modeled polyphonic synthesizer plugin (**VST3, CLAP, AU on macOS, LV2 on Linux, and Low-Latency Standalone**) modeled on the Behringer DeepMind 12 architecture. It comes pre-loaded with 3 banks (384 slots: 128 original clean-room patches plus the two official Behringer DeepMind sound banks, `Synth Wizards` and `Retro Electro`) and loads any DeepMind 12 `.syx` bank or `.zip` archive directly with bit-exact parameter and SysEx compatibility.
+Clean-room 36-voice JUCE 8 analog-modeled polyphonic synthesizer plugin (**VST3, CLAP, AU on macOS, LV2 on Linux, and Low-Latency Standalone**) modeled on the Behringer DeepMind 12 architecture. It comes pre-loaded with 4 banks (512 slots: `Alan M Bank A`, `OpenAM-DM12 Factory`, plus the two official Behringer DeepMind sound banks, `Synth Wizards` and `Retro Electro`) and loads any DeepMind 12 `.syx` bank or `.zip` archive directly with bit-exact parameter and SysEx compatibility.
 
 Unofficial project: not made, endorsed, or supported by Behringer or Music Tribe.
 
@@ -39,7 +39,8 @@ Interactive 32-step bipolar Control Sequencer with skip steps and `CURVES` envel
 
 ## Presets, SysEx, and MIDI
 
-- Ships with 3 native `.syx` banks compiled into the binary (see [`presets/README.md`](presets/README.md) for hashes and licensing):
+- Ships with 4 native `.syx` banks compiled into the binary (see [`presets/README.md`](presets/README.md) for hashes and licensing):
+  - `Alan M Bank A` (`presets/Alan_M_DM12_Bank_A.syx` — 128 patches authored by Alan Marcero: 64 translated SH-01A + 64 translated JP-08 patches).
   - `OpenAM-DM12 Factory` (`presets/OpenAM_DM12_Factory.syx` — 128 original clean-room patches across Pads, Poly/Brass, Basses, Leads, Arps, Sequences, Stabs, Ambient, Modular, Perc, and SFX).
   - `Behringer Synth Wizards` (`presets/Behringer_Synth_Wizards.syx` — 128-slot official Behringer sound bank: 69 patches + 59 trailing `Default Program` init slots).
   - `Behringer Retro Electro` (`presets/Behringer_Retro_Electro.syx` — 128-slot official Behringer sound bank: 64 patches + 64 trailing `Default Program` init slots).

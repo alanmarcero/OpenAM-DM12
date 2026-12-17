@@ -97,9 +97,9 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     proc.setUserBanksFolderForTesting(tmpDir.getChildFile("UserBanks"));
     proc.prepareToPlay(48000.0, 256);
 
-    // 1. Bundled factory banks loaded (3 x 128 = 384 slots)
-    check(proc.getNumBanks() == 3, "Expected 3 embedded factory banks");
-    for (int b = 0; b < 3; ++b) {
+    // 1. Bundled factory banks loaded (4 x 128 = 512 slots)
+    check(proc.getNumBanks() == 4, "Expected 4 embedded factory banks");
+    for (int b = 0; b < 4; ++b) {
         check(proc.getBankSize(b) == 128, "Factory bank " + juce::String(b) + " must contain 128 patches");
     }
 
@@ -207,13 +207,13 @@ void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
     check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("preview.png")), "Save preview.png");
 
     // 2. mod-matrix.png: Interactive 8-slot Modulation Matrix in LCD + Modular patch
-    proc.selectBankAndSlot(0, 111); // "Meta-Mod Matrix"
+    proc.selectBankAndSlot(1, 111); // "Meta-Mod Matrix"
     ed.setLcdPageForTesting(dm12ui::LcdPage::ModMatrix);
     ed.setPresetBrowserVisible(false);
     check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("mod-matrix.png")), "Save mod-matrix.png");
 
     // 3. arp-seq.png: Interactive 32-step Control Sequencer + Arp/Curves lit
-    proc.selectBankAndSlot(0, 83); // "Skip Step Groove"
+    proc.selectBankAndSlot(1, 83); // "Skip Step Groove"
     ed.setLcdPageForTesting(dm12ui::LcdPage::CtrlSeq);
     ed.setEnvCurvesModeForTesting(true);
     ed.setPresetBrowserVisible(false);
