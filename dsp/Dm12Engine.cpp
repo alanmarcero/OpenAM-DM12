@@ -2364,16 +2364,36 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 const bool osc2Synced = (oscSyncEn && osc1Wrapped);
                 float syncStepCorr = 0.0f;
                 if (osc2Synced) {
+                    const float prev2 = v.osc2Phase;
                     const float dBefore = 1.0f - wrapFrac;
-                    float prePhase = v.osc2Phase + dBefore * inc2;
+                    const float prePhaseRaw = prev2 + dBefore * inc2;
+                    float prePhase = prePhaseRaw;
                     if (prePhase >= 1.0f) {
-                        if (effOsc2Lvl > 0.001f && inc2 > 1e-12f && v.osc2Phase < 1.0f) {
-                            const float tWrap = (1.0f - v.osc2Phase) / inc2;
-                            syncStepCorr -= tWrap * tWrap;
-                        }
                         prePhase -= std::floor(prePhase);
                     }
                     if (effOsc2Lvl > 0.001f) {
+                        if (inc2 > 1e-12f) {
+                            auto addPreSyncEdge = [&](float edge, float dir) noexcept {
+                                const float ePos = (edge > prev2) ? edge : (edge + 1.0f);
+                                if (ePos <= prePhaseRaw) {
+                                    const float t = (ePos - prev2) / inc2;
+                                    if (t < 1.0f) {
+                                        syncStepCorr -= dir * t * t;
+                                    }
+                                }
+                            };
+                            const float w = std::clamp(notchWidth, 0.0f, 0.30f);
+                            addPreSyncEdge(0.0f, +1.0f);
+                            if (w < 0.004f) {
+                                addPreSyncEdge(0.5f, -1.0f);
+                            } else {
+                                addPreSyncEdge(0.25f - 0.5f * w, -1.0f);
+                                addPreSyncEdge(0.25f + 0.5f * w, +1.0f);
+                                addPreSyncEdge(0.5f,             -1.0f);
+                                addPreSyncEdge(0.75f - 0.5f * w, +1.0f);
+                                addPreSyncEdge(0.75f + 0.5f * w, -1.0f);
+                            }
+                        }
                         const float preVal = evalSplitPulseRaw(prePhase, notchWidth);
                         const float jump = 1.0f - preVal; // post-reset phase 0+ is +1.0
                         if (std::abs(jump) > 0.01f) {
