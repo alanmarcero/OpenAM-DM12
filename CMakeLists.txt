@@ -48,6 +48,7 @@ if(OPENAMDM12_BUILD_TESTS)
         target_compile_options(dm12_engine_tests PRIVATE -O2 -Wall -Wextra -Wshadow)
     endif()
     set(OPENAMDM12_BUNDLED_BANKS
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/Alan_M_DM12_Bank_A.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Synth_Wizards.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Retro_Electro.syx"
@@ -122,6 +123,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
         fonts/OFL-Archivo.txt
         fonts/OFL-Jost.txt
         fonts/OFL-JetBrainsMono.txt
+        presets/Alan_M_DM12_Bank_A.syx
         presets/OpenAM_DM12_Factory.syx
         presets/Behringer_Synth_Wizards.syx
         presets/Behringer_Retro_Electro.syx)

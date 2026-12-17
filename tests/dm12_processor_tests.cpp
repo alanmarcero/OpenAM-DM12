@@ -242,14 +242,16 @@ void testAbUndoLockRandomizeMutateAndSections(const juce::File &tmpDir)
     proc.rescanUserBanks();
     const auto &mgr = proc.patchBankManager();
     const auto allPatches = mgr.query({});
-    check(mgr.banks().size() == 3 && allPatches.size() == 384,
-          "PatchBankManager must expose all 384 bundled factory slots across 3 banks (got "
+    check(mgr.banks().size() == 4 && allPatches.size() == 512,
+          "PatchBankManager must expose all 512 bundled factory slots across 4 banks (got "
           + juce::String(static_cast<int>(mgr.banks().size())) + " banks / "
           + juce::String(static_cast<int>(allPatches.size())) + " patches)");
-    for (int b = 0; b < 3; ++b) {
+    for (int b = 0; b < 4; ++b) {
         check(proc.isBankFactory(b) && proc.getBankSize(b) == 128,
               "Bundled bank " + juce::String(b) + " must remain a 128-slot factory bank after rescan");
     }
+    check(proc.getBankId(0) == "factory_alan_m_bank_a" && proc.getBankName(0) == "Alan M Bank A",
+          "Alan M Bank A must be featured first as a bundled factory bank");
     for (const auto &rec : allPatches) {
         check(rec.contentHash != 0, "Every indexed patch must have non-zero FNV-1a contentHash");
     }

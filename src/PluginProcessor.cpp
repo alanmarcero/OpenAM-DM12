@@ -427,6 +427,8 @@ void OpenAmDm12Processor::loadFactoryBank()
         return bank;
     };
 
+    Dm12Bank alanM = parseBundled("factory_alan_m_bank_a", "Alan M Bank A",
+                                  BinaryData::Alan_M_DM12_Bank_A_syx, BinaryData::Alan_M_DM12_Bank_A_syxSize);
     Dm12Bank factory = parseBundled("factory_openam_dm12", "OpenAM-DM12 Factory",
                                     BinaryData::OpenAM_DM12_Factory_syx, BinaryData::OpenAM_DM12_Factory_syxSize);
     if (factory.programs.empty()) {
@@ -439,6 +441,9 @@ void OpenAmDm12Processor::loadFactoryBank()
 
     std::lock_guard<std::mutex> lock(stateMutex_);
     banks_.clear();
+    if (!alanM.programs.empty()) {
+        banks_.push_back(std::move(alanM));
+    }
     banks_.push_back(std::move(factory));
     if (!synthWizards.programs.empty()) {
         banks_.push_back(std::move(synthWizards));
