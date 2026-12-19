@@ -169,6 +169,7 @@ public:
 private:
     struct LfoState {
         float phase = 0.0f;
+        float delayPhase = 1.0f;
         float fadeGain = 1.0f;
         float shValue = 0.0f;
         float shTarget = 0.0f;
