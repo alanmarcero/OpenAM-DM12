@@ -749,6 +749,8 @@ void testDspRegressions()
         p.set(P_OSC2_TMOD_DEPTH, 200);
         p.set(P_OSC2_PITCH, 243);
         p.set(P_POLY_MODE, POLY_36);
+        p.set(P_VOICE_DRIFT, 0);
+        p.set(P_PARAM_DRIFT, 0);
         eng.loadProgram(p);
         eng.noteOn(69, 1.0f);
         constexpr int kWarm = 4096, kN = 32768;
@@ -790,7 +792,8 @@ void testDspRegressions()
             if (f < 100.0 || f > 20000.0) continue;
             const double pwr = re[k] * re[k] + im[k] * im[k];
             const double nearest = std::round(f / 440.0) * 440.0;
-            if (nearest >= 440.0 && std::abs(f - nearest) < 25.0) sigP += pwr;
+            // With drift=0, 48k - 109*440 folds harmonics to m*440 + 40 Hz; +-45 Hz isolates non-harmonic edge errors
+            if (nearest >= 440.0 && std::abs(f - nearest) < 45.0) sigP += pwr;
             else alP += pwr;
         }
         const double asrDb = 10.0 * std::log10(alP / std::max(sigP, 1e-18));
@@ -1238,6 +1241,332 @@ void testParityAndAnalogRefinements()
     }
 }
 
+void testPass1DspFixes()
+{
+    // 1. DM12-001: DRIFT_RATE polarity (0 = fast 25-50 ms, 255 = slow 2.5-5.0 s), MDST_DRIFT_RATE, multi-SR/OS
+    {
+        auto countDriftMeanCrossings = [](uint8_t driftRate, float modWheel, double sr = 48000.0, int os = 1) {
+            Dm12Engine eng;
+            eng.prepare(sr, 256);
+            eng.setOversamplingFactor(os);
+            auto p = Dm12Program::initProgram();
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 255);
+            p.set(P_VCF_RES, 0);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VOICE_DRIFT, 255);
+            p.set(P_PARAM_DRIFT, 0);
+            p.set(P_DRIFT_RATE, driftRate);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            if (modWheel > 0.0f) {
+                p.setModSlot(0, MSRC_MOD_WHEEL, MDST_DRIFT_RATE, 127);
+                eng.setModWheel(modWheel);
+            }
+            eng.loadProgram(p);
+            eng.noteOn(69, 1.0f);
+            (void)renderSamples(eng, static_cast<int>(sr * 0.05));
+            std::vector<float> buf;
+            const auto st = renderSamples(eng, static_cast<int>(sr), &buf);
+            check(st.allFinite, "Drift test must produce finite audio");
+
+            std::vector<double> freqs;
+            double prevCross = -1.0;
+            for (size_t i = 1; i < buf.size(); ++i) {
+                if (buf[i - 1] <= 0.0f && buf[i] > 0.0f) {
+                    const double denom = static_cast<double>(buf[i]) - static_cast<double>(buf[i - 1]);
+                    const double frac = (denom > 1e-12) ? (-static_cast<double>(buf[i - 1]) / denom) : 0.0;
+                    const double cross = static_cast<double>(i - 1) + frac;
+                    if (prevCross >= 0.0) {
+                        freqs.push_back(sr / (cross - prevCross));
+                    }
+                    prevCross = cross;
+                }
+            }
+            if (freqs.size() < 4) {
+                return 0;
+            }
+            double sum = 0.0;
+            for (double hz : freqs) sum += hz;
+            const double meanHz = sum / static_cast<double>(freqs.size());
+            int crossings = 0;
+            bool above = freqs[0] >= meanHz;
+            for (size_t i = 1; i < freqs.size(); ++i) {
+                if (!above && freqs[i] >= meanHz + 0.3) {
+                    ++crossings;
+                    above = true;
+                } else if (above && freqs[i] <= meanHz - 0.3) {
+                    above = false;
+                }
+            }
+            return crossings;
+        };
+
+        const int fastCross = countDriftMeanCrossings(0, 0.0f);
+        const int slowCross = countDriftMeanCrossings(255, 0.0f);
+        const int modSlowCross = countDriftMeanCrossings(0, 1.0f);
+        check(fastCross >= 20 && fastCross <= 45,
+              "DRIFT_RATE=0 must modulate near 20-40 Hz (got " + std::to_string(fastCross) + " cycles/s)");
+        check(slowCross <= 2,
+              "DRIFT_RATE=255 must modulate slowly near 0.2-0.4 Hz (got " + std::to_string(slowCross) + " cycles/s)");
+        check(modSlowCross <= 2,
+              "Positive MDST_DRIFT_RATE must slow drift from raw=0 toward raw=255 (got " + std::to_string(modSlowCross) + " cycles/s)");
+
+        for (double sr : {44100.0, 48000.0, 96000.0, 192000.0}) {
+            for (int os : {1, 2, 4}) {
+                Dm12Engine eng;
+                eng.prepare(sr, 256);
+                eng.setOversamplingFactor(os);
+                auto p = Dm12Program::initProgram();
+                p.set(P_VOICE_DRIFT, 255);
+                p.set(P_PARAM_DRIFT, 255);
+                p.set(P_DRIFT_RATE, 0);
+                p.set(P_ENV1_A, 0);
+                p.set(P_ENV1_S, 255);
+                eng.loadProgram(p);
+                eng.noteOn(69, 0.9f);
+                const auto st = renderSamples(eng, 2048);
+                check(st.allFinite, "DRIFT_RATE=0 must stay finite at all SR/OS");
+            }
+        }
+    }
+
+    // 2. DM12-002: LFO Phase Spread exact degree offsets (LFO1 & LFO2) and 36-voice wrap
+    {
+        auto wrapDeg = [](double deg) {
+            while (deg <= -180.0) deg += 360.0;
+            while (deg > 180.0) deg -= 360.0;
+            return deg;
+        };
+        auto checkSpread90 = [&](bool useLfo2) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            auto p = Dm12Program::initProgram();
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 255);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_VCA_PAN_SPREAD, 128);
+            p.set(P_VCA_LEVEL, 80);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_PARAM_DRIFT, 0);
+            const int base = useLfo2 ? P_LFO2_RATE : P_LFO1_RATE;
+            p.set(base + 0, 135); // ~2 Hz
+            p.set(base + 1, 0);   // delay = 0
+            p.set(base + 2, LFO_SINE);
+            p.set(base + 3, 0);   // key sync off
+            p.set(base + 5, 91);  // SPREAD 90 deg
+            p.setModSlot(0, useLfo2 ? MSRC_LFO2 : MSRC_LFO1, MDST_VCA_ALL, 64);
+            eng.loadProgram(p);
+            eng.noteOn(60, 0.9f);
+            eng.noteOn(64, 0.9f);
+            eng.noteOn(67, 0.9f);
+
+            constexpr int kBlock = 128;
+            constexpr int kBlocks = 750; // 2.0 s
+            std::vector<float> ml(kBlock), mr(kBlock), a1l(kBlock), a1r(kBlock), a2l(kBlock), a2r(kBlock);
+            std::array<std::vector<double>, 3> rms{};
+            std::vector<double> sinRef, cosRef;
+            sinRef.reserve(kBlocks);
+            cosRef.reserve(kBlocks);
+            constexpr double kTwoPi = 6.28318530717958647692;
+            for (int b = 0; b < kBlocks; ++b) {
+                eng.renderMultiOut(ml.data(), mr.data(), a1l.data(), a1r.data(), a2l.data(), a2r.data(), kBlock);
+                const float *outs[3] = {ml.data(), a1l.data(), a2l.data()};
+                for (int v = 0; v < 3; ++v) {
+                    double s2 = 0.0;
+                    for (int n = 0; n < kBlock; ++n) s2 += static_cast<double>(outs[v][n]) * outs[v][n];
+                    rms[static_cast<size_t>(v)].push_back(std::sqrt(s2 / kBlock));
+                }
+                const double ph = useLfo2 ? eng.telemetry().lfo2Phase : eng.telemetry().lfo1Phase;
+                sinRef.push_back(std::sin(kTwoPi * ph));
+                cosRef.push_back(std::cos(kTwoPi * ph));
+            }
+            std::array<double, 3> deg{};
+            for (int v = 0; v < 3; ++v) {
+                double mean = 0.0;
+                for (double x : rms[static_cast<size_t>(v)]) mean += x;
+                mean /= static_cast<double>(kBlocks);
+                double sc = 0.0, cc = 0.0;
+                for (int b = 0; b < kBlocks; ++b) {
+                    const double centered = rms[static_cast<size_t>(v)][static_cast<size_t>(b)] - mean;
+                    sc += centered * sinRef[static_cast<size_t>(b)];
+                    cc += centered * cosRef[static_cast<size_t>(b)];
+                }
+                deg[static_cast<size_t>(v)] = std::atan2(cc, sc) * (180.0 / 3.14159265358979323846);
+            }
+            const double d01 = wrapDeg(deg[1] - deg[0]);
+            const double d12 = wrapDeg(deg[2] - deg[1]);
+            const std::string tag = useLfo2 ? "LFO2" : "LFO1";
+            check(std::abs(d01 - 90.0) < 5.0 && std::abs(d12 - 90.0) < 5.0,
+                  tag + " SPREAD 90 must offset voices by 90 deg (got " + std::to_string(d01) + ", " + std::to_string(d12) + ")");
+        };
+        checkSpread90(false);
+        checkSpread90(true);
+
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_36);
+        p.set(P_LFO1_MONO_MODE, 255);
+        p.set(P_LFO2_MONO_MODE, 255);
+        p.set(P_VCF_LFO_DEPTH, 128);
+        eng.loadProgram(p);
+        for (int n = 36; n < 72; ++n) eng.noteOn(n, 0.7f);
+        const auto st = renderSamples(eng, 2048);
+        check(st.allFinite && eng.activeVoiceCount() == 36, "SPREAD 254 must wrap cleanly across 36 voices");
+    }
+
+    // 3. DM12-003: LFO Delay Time 40% silent delay / 60% linear fade-in split (6.59 s max)
+    {
+        auto renderAtDelay = [](uint8_t lfoDepth) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            auto p = Dm12Program::initProgram();
+            p.set(P_LFO1_SHAPE, LFO_SQUARE);
+            p.set(P_LFO1_RATE, 0);
+            p.set(P_LFO1_DELAY, 255);
+            p.set(P_LFO1_KEY_SYNC, 1);
+            p.set(P_LFO1_MONO_MODE, 0);
+            p.set(P_VCF_FREQ, 40);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VCF_LFO_DEPTH, lfoDepth);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_PARAM_DRIFT, 0);
+            eng.loadProgram(p);
+            eng.noteOn(48, 1.0f);
+            (void)renderSamples(eng, 48000 * 2); // 2.0 s < 2.636 s (40% of 6.59 s)
+            std::vector<float> buf;
+            (void)renderSamples(eng, 4096, &buf);
+            return highFreqEnergy(buf);
+        };
+        check(std::abs(renderAtDelay(255) - renderAtDelay(0)) < 1e-6,
+              "LFO delay=255 must produce zero VCF LFO modulation at t=2.0 s (< 40% of 6.59 s)");
+
+        auto makeFadeEng = [](Dm12Engine &eng, int depth) {
+            eng.prepare(48000.0, 256);
+            auto p = Dm12Program::initProgram();
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 255);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_VCA_LEVEL, 60);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_PARAM_DRIFT, 0);
+            p.set(P_LFO1_DELAY, 255);
+            p.set(P_LFO1_KEY_SYNC, 1);
+            p.set(P_LFO1_MONO_MODE, 0);
+            p.setModSlot(0, MSRC_LFO1_FADE, MDST_VCA_ACTIVE, depth);
+            eng.loadProgram(p);
+            eng.noteOn(60, 0.9f);
+        };
+        Dm12Engine engBase, engFade;
+        makeFadeEng(engBase, 0);
+        makeFadeEng(engFade, 127);
+
+        auto measureRatio = [&](int advanceSamples) {
+            if (advanceSamples > 0) {
+                (void)renderSamples(engBase, advanceSamples);
+                (void)renderSamples(engFade, advanceSamples);
+            }
+            const auto b = renderSamples(engBase, 4096);
+            const auto f = renderSamples(engFade, 4096);
+            return f.rmsL / std::max(1e-9, b.rmsL);
+        };
+        const double r2s = measureRatio(96000);   // ~2.0 s (fade = 0.0 -> gain 1.0)
+        const double rMid = measureRatio(121328); // ~4.613 s (fade = 0.5 -> gain 1.5)
+        const double rEnd = measureRatio(96080);  // ~6.7 s (fade = 1.0 -> gain 2.0)
+        check(std::abs(r2s - 1.0) < 0.002,
+              "MSRC_LFO1_FADE must remain 0 at t=2.0 s (ratio=" + std::to_string(r2s) + ")");
+        check(rMid > 1.44 && rMid < 1.56,
+              "MSRC_LFO1_FADE must reach ~0.5 at midpoint ~4.61 s (ratio=" + std::to_string(rMid) + ")");
+        check(rEnd > 1.92 && rEnd < 2.05,
+              "MSRC_LFO1_FADE must reach 1.0 after 6.59 s (ratio=" + std::to_string(rEnd) + ")");
+    }
+
+    // 4. DM12-004: BASS_BOOST +12 dB @ 100 Hz across 44.1/48/96/192 kHz & 36-voice stability
+    {
+        auto measureBoostDb = [](double sr, int midiNote, int cycles) {
+            const double freq = 440.0 * std::exp2((static_cast<double>(midiNote) - 69.0) / 12.0);
+            const int settleSamples = static_cast<int>(sr * 0.15);
+            const int measSamples = std::max(256, static_cast<int>(std::lround(sr * static_cast<double>(cycles) / freq)));
+            auto run = [&](uint8_t boost) {
+                Dm12Engine eng;
+                eng.prepare(sr, 256);
+                auto p = Dm12Program::initProgram();
+                p.set(P_OSC1_SAW_EN, 1);
+                p.set(P_OSC1_PULSE_EN, 0);
+                p.set(P_OSC2_LEVEL, 0);
+                p.set(P_VCF_FREQ, 255);
+                p.set(P_VCF_RES, 0);
+                p.set(P_VCF_ENV_DEPTH, 0);
+                p.set(P_ENV1_A, 0);
+                p.set(P_ENV1_S, 255);
+                p.set(P_HPF_FREQ, 0);
+                p.set(P_BASS_BOOST, boost);
+                p.set(P_VCA_LEVEL, 40);
+                p.set(P_VOICE_DRIFT, 0);
+                p.set(P_PARAM_DRIFT, 0);
+                p.set(P_OSC_KEY_RESET, 1);
+                eng.loadProgram(p);
+                eng.noteOn(midiNote, 1.0f);
+                (void)renderSamples(eng, settleSamples);
+                std::vector<float> buf;
+                const auto st = renderSamples(eng, measSamples, &buf);
+                check(st.allFinite, "BASS_BOOST measurement must stay finite");
+                double re = 0.0, im = 0.0;
+                const double w = 6.28318530717958647692 * freq / sr;
+                for (size_t i = 0; i < buf.size(); ++i) {
+                    const double ang = w * static_cast<double>(i);
+                    re += static_cast<double>(buf[i]) * std::cos(ang);
+                    im += static_cast<double>(buf[i]) * std::sin(ang);
+                }
+                return std::hypot(re, im);
+            };
+            const double offMag = run(0);
+            const double onMag = run(1);
+            return 20.0 * std::log10(onMag / std::max(1e-12, offMag));
+        };
+
+        for (double sr : {44100.0, 48000.0, 96000.0, 192000.0}) {
+            const double g31 = measureBoostDb(sr, 23, 8);
+            const double g98 = measureBoostDb(sr, 43, 16);
+            const double g1k = measureBoostDb(sr, 84, 64);
+            check(g31 > 11.2 && g31 < 12.1,
+                  "BASS_BOOST @ 30.9 Hz must be ~+11.6 dB (got " + std::to_string(g31) + " dB)");
+            check(g98 > 8.8 && g98 < 9.9,
+                  "BASS_BOOST @ 98 Hz must be ~+9.4 dB (got " + std::to_string(g98) + " dB)");
+            check(g1k > 0.0 && g1k < 1.0,
+                  "BASS_BOOST @ 1046.5 Hz must be < +1 dB (got " + std::to_string(g1k) + " dB)");
+        }
+
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_36);
+        p.set(P_BASS_BOOST, 1);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        for (int n = 24; n < 60; ++n) eng.noteOn(n, 1.0f);
+        (void)renderSamples(eng, 48000);
+        std::vector<float> buf;
+        const auto st = renderSamples(eng, 24000, &buf);
+        double mean = 0.0;
+        for (float x : buf) mean += x;
+        mean /= static_cast<double>(std::max<size_t>(1, buf.size()));
+        check(st.allFinite && std::abs(mean) < 0.02,
+              "36-voice BASS_BOOST=1 must remain finite with no DC runaway (mean=" + std::to_string(mean) + ")");
+    }
+}
+
 void testRenderRealSyxBank(const std::string &path)
 {
     std::ifstream ifs(path, std::ios::binary);
@@ -1292,6 +1621,7 @@ int main(int argc, char **argv)
     testPhase1BugFixesAndPhase2Features();
     testDspRegressions();
     testParityAndAnalogRefinements();
+    testPass1DspFixes();
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);

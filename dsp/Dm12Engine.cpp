@@ -17,6 +17,7 @@ constexpr float kOtaVt = 1.8f;
 constexpr float kInvOtaVt = 1.0f / kOtaVt;
 constexpr float kVcaHeadroom = 2.0f;
 constexpr float kInvVcaHeadroom = 1.0f / kVcaHeadroom;
+constexpr float kBassBoostGain = 2.9810717f; // 10^(12/20) - 1 (+12 dB low shelf)
 
 inline uint32_t xorshift32(uint32_t &state) noexcept
 {
@@ -93,6 +94,14 @@ inline float lfoRateHz(float norm, float maxHz) noexcept
     constexpr float kFaderMaxHz = 65.4f;
     const float c = std::clamp(norm, 0.0f, 2.0f);
     return std::min(kMinHz * std::pow(kFaderMaxHz / kMinHz, c), maxHz);
+}
+
+// DeepMind 12 manual: 0 = fast (25-50 ms cycle), 255 = slow (2.5-5.0 s cycle)
+inline float driftRateHz(float norm01, float dt) noexcept
+{
+    const float basePeriodSec = 0.025f * std::pow(100.0f, std::clamp(norm01, 0.0f, 1.0f));
+    const float maxHz = std::min(40.0f, 0.4f / std::max(dt, 1e-6f));
+    return std::min(1.0f / basePeriodSec, maxHz);
 }
 
 inline float oscRangeSemitones(uint8_t range) noexcept
@@ -325,7 +334,7 @@ void Dm12Engine::prepare(double sampleRate, int /*maxBlockSize*/)
     sampleRate_ = (sampleRate > 8000.0 && sampleRate <= 384000.0) ? sampleRate : 48000.0;
     invSampleRate_ = static_cast<float>(1.0 / sampleRate_);
     dcCoeff_ = static_cast<float>(std::exp(-2.0 * 3.14159265358979323846 * 5.0 / sampleRate_));
-    const float boostG = std::tan(kPi * 110.0f * invSampleRate_);
+    const float boostG = std::tan(kPi * 100.0f * invSampleRate_);
     boostA_ = boostG / (1.0f + boostG);
     cachedEffHpf_ = -1.0f;
     updateNoiseCoeffs();
@@ -347,7 +356,11 @@ void Dm12Engine::reset()
         v.env3 = EnvState{};
         v.vcf.reset();
         v.lfo1.phaseInit = false;
+        v.lfo1.delayPhase = 1.0f;
+        v.lfo1.fadeGain = 1.0f;
         v.lfo2.phaseInit = false;
+        v.lfo2.delayPhase = 1.0f;
+        v.lfo2.fadeGain = 1.0f;
         v.lastLfo1Mod = LfoModCache{};
         v.lastLfo2Mod = LfoModCache{};
         v.smoothInit = false;
@@ -872,21 +885,27 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
         }
 
         // LFO key sync & fade-in
+        const float lfo1DelayInit = (program_.get(P_LFO1_DELAY) > 0) ? 0.0f : 1.0f;
         if (program_.get(P_LFO1_KEY_SYNC) != 0) {
             v.lfo1.phase = 0.0f;
             v.lfo1.phaseInit = false;
-            v.lfo1.fadeGain = (program_.get(P_LFO1_DELAY) > 0) ? 0.0f : 1.0f;
+            v.lfo1.delayPhase = lfo1DelayInit;
+            v.lfo1.fadeGain = lfo1DelayInit;
         } else if (!wasActive) {
             v.lfo1.phaseInit = false;
-            v.lfo1.fadeGain = (program_.get(P_LFO1_DELAY) > 0) ? 0.0f : 1.0f;
+            v.lfo1.delayPhase = lfo1DelayInit;
+            v.lfo1.fadeGain = lfo1DelayInit;
         }
+        const float lfo2DelayInit = (program_.get(P_LFO2_DELAY) > 0) ? 0.0f : 1.0f;
         if (program_.get(P_LFO2_KEY_SYNC) != 0) {
             v.lfo2.phase = 0.0f;
             v.lfo2.phaseInit = false;
-            v.lfo2.fadeGain = (program_.get(P_LFO2_DELAY) > 0) ? 0.0f : 1.0f;
+            v.lfo2.delayPhase = lfo2DelayInit;
+            v.lfo2.fadeGain = lfo2DelayInit;
         } else if (!wasActive) {
             v.lfo2.phaseInit = false;
-            v.lfo2.fadeGain = (program_.get(P_LFO2_DELAY) > 0) ? 0.0f : 1.0f;
+            v.lfo2.delayPhase = lfo2DelayInit;
+            v.lfo2.fadeGain = lfo2DelayInit;
         }
 
         // Envelope trigger logic: Re-Trig (envTrig == 1) hard-resets envelopes to 0!
@@ -1585,12 +1604,14 @@ float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
         }
     }
 
-    // Delay / Fade-in ramp always advances with real dt (including Phase-Spread!)
+    // Delay / Fade-in always advances with real dt (40% silent delay, 60% linear fade-in per §8.2.2)
     if (delayNorm <= 0.004f) {
+        lfo.delayPhase = 1.0f;
         lfo.fadeGain = 1.0f;
     } else {
-        const float fadeTime = envTimeSec(delayNorm, 0.01f, 6.59f);
-        lfo.fadeGain = std::min(1.0f, lfo.fadeGain + dt / fadeTime);
+        const float totalDelaySec = envTimeSec(delayNorm, 0.01f, 6.59f);
+        lfo.delayPhase = std::min(1.0f, lfo.delayPhase + dt / totalDelaySec);
+        lfo.fadeGain = (lfo.delayPhase <= 0.4f) ? 0.0f : (lfo.delayPhase - 0.4f) * (1.0f / 0.6f);
     }
 
     float rawWave = 0.0f;
@@ -2218,8 +2239,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                                      v.lastLfo1Mod.rate, v.lastLfo1Mod.delay,
                                      v.lastLfo1Mod.slew, v.lastLfo1Mod.shape);
             } else if (lfo1MonoMode >= 2) {
-                const float spreadShift = static_cast<float>(lfo1MonoMode - 1) / 254.0f;
-                const float lockedPhase = globalLfo1_.phase + spreadShift * (static_cast<float>(vi) / 12.0f);
+                const float spreadCycles = static_cast<float>(lfo1MonoMode - 1) * (1.0f / 360.0f);
+                const float lockedPhase = wrapUnit(globalLfo1_.phase + static_cast<float>(vi) * spreadCycles);
                 lfo1Val = advanceLfo(v.lfo1, 0, dt,
                                      0.0f, v.lastLfo1Mod.delay,
                                      v.lastLfo1Mod.slew, v.lastLfo1Mod.shape,
@@ -2232,8 +2253,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                                      v.lastLfo2Mod.rate, v.lastLfo2Mod.delay,
                                      v.lastLfo2Mod.slew, v.lastLfo2Mod.shape);
             } else if (lfo2MonoMode >= 2) {
-                const float spreadShift = static_cast<float>(lfo2MonoMode - 1) / 254.0f;
-                const float lockedPhase = globalLfo2_.phase + spreadShift * (static_cast<float>(vi) / 12.0f);
+                const float spreadCycles = static_cast<float>(lfo2MonoMode - 1) * (1.0f / 360.0f);
+                const float lockedPhase = wrapUnit(globalLfo2_.phase + static_cast<float>(vi) * spreadCycles);
                 lfo2Val = advanceLfo(v.lfo2, 1, dt,
                                      0.0f, v.lastLfo2Mod.delay,
                                      v.lastLfo2Mod.slew, v.lastLfo2Mod.shape,
@@ -2267,12 +2288,11 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             accGlobalLfo2Mod.slew += mod.lfo2Slew;
             accGlobalLfo2Mod.shape += mod.lfo2Shape;
 
-            // Analog voice & parameter drift (now driven by driftRateBase + mod.driftRate!)
-            const float effDriftRate = std::clamp(driftRateBase + mod.driftRate, 0.0f, 1.5f);
-            const float dRateHz = 0.08f + effDriftRate * 1.4f;
+            // Analog voice & parameter drift (0 = 25-50 ms fast, 255 = 2.5-5.0 s slow)
+            const float dRateHz = driftRateHz(driftRateBase + mod.driftRate, dt);
             v.driftPhase1 = wrapUnit(v.driftPhase1 + dRateHz * dt);
             v.driftPhase2 = wrapUnit(v.driftPhase2 + dRateHz * 0.713f * dt);
-            v.driftPhase3 = wrapUnit(v.driftPhase3 + dRateHz * 1.2121f * dt);
+            v.driftPhase3 = wrapUnit(v.driftPhase3 + dRateHz * 0.8264f * dt);
             v.driftPhase4 = wrapUnit(v.driftPhase4 + dRateHz * 0.5f * dt);
             v.driftPitch = std::sin(v.driftPhase1 * kTwoPi) * 0.65f + std::sin(v.driftPhase3 * kTwoPi) * 0.35f;
             v.driftParam = std::cos(v.driftPhase2 * kTwoPi) * 0.7f + std::sin(v.driftPhase4 * kTwoPi) * 0.3f;
@@ -2722,11 +2742,11 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             if (bassBoostOn) {
                 const float lowL = boostStateL_ + boostA * (l - boostStateL_);
                 boostStateL_ = lowL + boostA * (l - boostStateL_);
-                l += lowL * 0.98f;
+                l += lowL * kBassBoostGain;
 
                 const float lowR = boostStateR_ + boostA * (r - boostStateR_);
                 boostStateR_ = lowR + boostA * (r - boostStateR_);
-                r += lowR * 0.98f;
+                r += lowR * kBassBoostGain;
             }
 
             // Sample-rate-invariant ~5 Hz DC blocker
