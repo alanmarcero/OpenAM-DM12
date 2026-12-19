@@ -547,6 +547,17 @@ void testStuckNotes(const juce::File &tmpDir)
         checkSilent(*proc, 64, what + " while keys are held");
     }
 
+    // The MIDI channel setting changes while a key on another channel is held.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, on(60, 2)}}, 64, 4800);
+        auto ext = proc->getExtendedSettings();
+        ext.rt.midiChannelFilter = 1;
+        proc->applyExtendedSettings(ext);
+        play(*proc, {{0, off(60, 2)}}, 64, 4800);
+        checkSilent(*proc, 64, "MIDI channel set to 1 while a channel 2 key is held");
+    }
+
     // The arpeggiator stops when its keys are released or when it is turned off.
     {
         auto proc = initPatchProcessor(tmpDir, 64);
