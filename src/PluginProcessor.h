@@ -369,6 +369,7 @@ private:
     double currentSampleRate_ = 48000.0;
     int midiBankMsb_ = 0;
     int midiBankLsb_ = 0;
+    int midiChannelFilter_ = 0;
     float cpuLoadSmooth_ = 0.0f;
     bool midiOutEnabledAudio_ = true;
     juce::MidiBuffer midiOutScratch_;

@@ -876,6 +876,12 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
     // 1. Wait-free RT settings, tuning table & chord memory snapshot reads
     const auto &rt = rtSettingsBuf_.read();
     midiOutEnabledAudio_ = rt.midiOutEnabled;
+    if (rt.midiChannelFilter != midiChannelFilter_) {
+        // The new channel filters out the note-offs of keys held on the old one, so release them now.
+        midiChannelFilter_ = rt.midiChannelFilter;
+        engine_.allNotesOff();
+        for (auto &a : activeNotesUi_) a.store(0, std::memory_order_relaxed);
+    }
     engine_.setNrpnEnabled(rt.nrpnEnabled);
     engine_.setPitchBendRangeOverride(rt.pitchBendRangeOverride);
     engine_.setMpeConfig(rt.mpeEnabled, rt.mpeLowerZone, rt.mpeMemberChannels, rt.mpePitchBendRange);
