@@ -558,6 +558,15 @@ void testStuckNotes(const juce::File &tmpDir)
         checkSilent(*proc, 64, "MIDI channel set to 1 while a channel 2 key is held");
     }
 
+    // MIDI learn takes the next CC, which here is the pedal-up.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, cc(64, 127)}, {10, on(60)}, {500, off(60)}}, 64, 4800);
+        proc->midiCc().startLearn("vcf_freq");
+        play(*proc, {{0, cc(64, 0)}}, 64, 4800);
+        checkSilent(*proc, 64, "pedal up while MIDI learn is armed");
+    }
+
     // The arpeggiator stops when its keys are released or when it is turned off.
     {
         auto proc = initPatchProcessor(tmpDir, 64);

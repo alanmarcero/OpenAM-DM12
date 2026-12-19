@@ -1145,7 +1145,7 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
                 || (cc == 74 && !(rt.mpeEnabled && ch0 > 0) && midiCc_.isLocked(dm12::paramMeta(dm12::P_VCF_FREQ).id));
 
             const bool isAlwaysPassCc = (cc == 64 || cc == 98 || cc == 99 || cc == 100 || cc == 101 || cc == 6 || cc == 38 || cc >= 120);
-            if (!wasLearning && !builtInTargetLocked && (!hasUserMapping || isAlwaysPassCc)) {
+            if ((!wasLearning || isAlwaysPassCc) && !builtInTargetLocked && (!hasUserMapping || isAlwaysPassCc)) {
                 engine_.handleMidiCc(cc, val, ch0);
             }
         } else if (msg.isAllNotesOff()) {
