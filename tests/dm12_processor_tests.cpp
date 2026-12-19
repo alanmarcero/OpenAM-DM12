@@ -592,6 +592,19 @@ void testStuckNotes(const juce::File &tmpDir)
         checkSilent(*proc, 64, "ARP patch replaced while a key is held, then ARP back on");
     }
 
+    // A host bypass drops MIDI: the note-off and pedal-up sent during it never reach processBlock.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, cc(64, 127)}, {0, on(60)}}, 64, 4800);
+        juce::AudioBuffer<float> audio(2, 64);
+        juce::MidiBuffer midi;
+        midi.addEvent(off(60), 0);
+        midi.addEvent(cc(64, 0), 1);
+        proc->processBlockBypassed(audio, midi);
+        play(*proc, {{0, on(62)}, {2000, off(62)}}, 64, 4800);
+        checkSilent(*proc, 64, "note-off and pedal-up sent during a host bypass");
+    }
+
     // The host prepares or releases the plugin while keys are held.
     for (const bool release : {false, true}) {
         auto proc = initPatchProcessor(tmpDir, 64);

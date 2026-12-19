@@ -861,9 +861,21 @@ void OpenAmDm12Processor::applyAudioThreadMacros() noexcept
     }
 }
 
+// A host bypass drops MIDI, so a note-off or pedal-up sent then is lost. The first bypassed block releases every note.
+void OpenAmDm12Processor::processBlockBypassed(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &)
+{
+    if (!bypassed_) {
+        engine_.allNotesOff();
+        for (auto &a : activeNotesUi_) a.store(0, std::memory_order_relaxed);
+    }
+    bypassed_ = true;
+    buffer.clear();
+}
+
 void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
+    bypassed_ = false;
     const double blockStartMs = juce::Time::getMillisecondCounterHiRes();
 
     const int numSamples = buffer.getNumSamples();
