@@ -537,6 +537,7 @@ void testStuckNotes(const juce::File &tmpDir)
         {"poly to unison 6", [](OpenAmDm12Processor &p) { p.setRawParamFromUi(dm12::P_POLY_MODE, dm12::POLY_UNI6); }},
         {"init patch reloaded", [](OpenAmDm12Processor &p) { p.loadInitPatch(); }},
         {"A/B slot", [](OpenAmDm12Processor &p) { p.selectAbSlot(1); }},
+        {"ARP turned on", [](OpenAmDm12Processor &p) { p.setRawParamFromUi(dm12::P_ARP_ON, 1); }},
     };
     for (const auto &[what, change] : changes) {
         auto proc = initPatchProcessor(tmpDir, 64);
