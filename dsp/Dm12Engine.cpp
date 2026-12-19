@@ -1135,6 +1135,7 @@ void Dm12Engine::noteOff(int midiNote, float releaseVel01, int midiChannel)
                 stopArpActiveNotes(blockSampleOffset_);
             }
         }
+        releaseNoteDirect(-1, releaseVel01, false, rawNote, mpeEnabled_ ? ch : -1); // a voice this key started before ARP was on
         return;
     }
 
