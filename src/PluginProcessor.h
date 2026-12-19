@@ -82,6 +82,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout &layouts) const override;
     void processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midiMessages) override;
+    void processBlockBypassed(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midiMessages) override;
 
     juce::AudioProcessorEditor *createEditor() override;
     bool hasEditor() const override { return true; }
@@ -370,6 +371,7 @@ private:
     int midiBankMsb_ = 0;
     int midiBankLsb_ = 0;
     int midiChannelFilter_ = 0;
+    bool bypassed_ = false;
     float cpuLoadSmooth_ = 0.0f;
     bool midiOutEnabledAudio_ = true;
     juce::MidiBuffer midiOutScratch_;
