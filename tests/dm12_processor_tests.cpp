@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <set>
 #include <vector>
 
 namespace {
@@ -406,6 +409,179 @@ void testLastSessionState(const juce::File &tmpDir)
 
 } // namespace
 
+// Stuck notes: MIDI goes through processBlock at varied sample offsets and block sizes, as from a host.
+using Events = std::vector<std::pair<int, juce::MidiMessage>>;
+
+// Plays len samples in blocks of the given size, with each event at its sample time. Returns the output peak.
+float play(OpenAmDm12Processor &proc, const Events &events, int block, int len)
+{
+    juce::AudioBuffer<float> audio(2, block);
+    float peak = 0.0f;
+    for (int t = 0; t < len; t += block) {
+        const int n = std::min(block, len - t);
+        audio.setSize(2, n, false, false, true);
+        audio.clear();
+        juce::MidiBuffer midi;
+        for (const auto &[at, msg] : events) {
+            if (at >= t && at < t + n) {
+                midi.addEvent(msg, at - t);
+            }
+        }
+        proc.processBlock(audio, midi);
+        peak = std::max(peak, audio.getMagnitude(0, n));
+    }
+    return peak;
+}
+
+// After every note-off: 1 s for the release, then 0.5 s must be silent with no voice active.
+void checkSilent(OpenAmDm12Processor &proc, int block, const juce::String &what)
+{
+    play(proc, {}, block, 48000);
+    const float peak = play(proc, {}, block, 24000);
+    const int voices = proc.getTelemetrySnapshot().activeVoiceCount;
+    check(peak < 1e-4f && voices == 0, "Stuck note (" + what + ", block " + juce::String(block) + "): peak "
+                                           + juce::String(peak, 6) + ", " + juce::String(voices) + " voices");
+}
+
+std::unique_ptr<OpenAmDm12Processor> initPatchProcessor(const juce::File &tmpDir, int block)
+{
+    auto proc = std::make_unique<OpenAmDm12Processor>();
+    proc->setUserBanksFolderForTesting(tmpDir.getChildFile("StuckBanks"));
+    proc->prepareToPlay(48000.0, block);
+    proc->loadInitPatch();
+    return proc;
+}
+
+juce::MidiMessage on(int note, int ch = 1) { return juce::MidiMessage::noteOn(ch, note, static_cast<juce::uint8>(100)); }
+juce::MidiMessage off(int note, int ch = 1) { return juce::MidiMessage::noteOff(ch, note, static_cast<juce::uint8>(64)); }
+juce::MidiMessage cc(int num, int val) { return juce::MidiMessage::controllerEvent(1, num, val); }
+
+void testStuckNotes(const juce::File &tmpDir)
+{
+    std::vector<std::pair<juce::String, Events>> timing = {
+        {"on at 0, off at a block's last sample", {{0, on(60)}, {4095, off(60)}}},
+        {"note-on velocity 0 as note-off", {{10, on(60)}, {3000, juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(0))}}},
+        {"release velocity", {{10, on(60)}, {3000, juce::MidiMessage::noteOff(1, 60, static_cast<juce::uint8>(127))}}},
+        {"same key twice", {{0, on(60)}, {100, on(60)}, {2000, off(60)}, {2500, off(60)}}},
+        {"off then on at one sample", {{0, on(60)}, {2000, off(60)}, {2000, on(60)}, {4000, off(60)}}},
+        {"on then off at one sample", {{0, on(60)}, {2000, on(60)}, {2000, off(60)}}},
+        {"off before its on", {{10, off(60)}, {20, on(60)}, {4000, off(60)}}},
+        {"pedal up as value 63", {{0, cc(64, 127)}, {10, on(60)}, {1000, off(60)}, {3000, cc(64, 63)}}},
+        {"pedal toggled, key re-struck", {{0, cc(64, 127)}, {10, on(60)}, {500, off(60)}, {900, cc(64, 0)}, {1000, cc(64, 100)},
+                                          {1100, on(60)}, {1200, on(60)}, {1300, off(60)}, {2000, cc(64, 0)}}},
+        {"CC 123", {{0, on(60)}, {0, on(64)}, {2000, cc(123, 0)}}},
+        {"CC 120", {{0, on(60)}, {0, on(64)}, {2000, cc(120, 0)}}},
+        {"CC 121 lifts the pedal", {{0, cc(64, 127)}, {10, on(60)}, {500, off(60)}, {2000, cc(121, 0)}}},
+        {"other channel", {{0, on(60, 5)}, {2000, off(60, 5)}}},
+    };
+    Events chord, flood, repeats, gliss;
+    for (int k = 0; k < 10; ++k) {
+        chord.push_back({k, on(48 + k)});
+        chord.push_back({40 + k, off(48 + k)});
+    }
+    for (int k = 0; k < 48; ++k) {
+        flood.push_back({k * 3, on(36 + k)});
+        flood.push_back({3000 + k * 3, off(36 + k)});
+    }
+    for (int k = 0; k < 50; ++k) {
+        repeats.push_back({k * 64, on(60)});
+        repeats.push_back({k * 64 + 32, off(60)});
+        gliss.push_back({k * 100, on(40 + k)});
+        gliss.push_back({k * 100 + 200, off(40 + k)});
+    }
+    timing.push_back({"10-note chord on and off in 40 samples", chord});
+    timing.push_back({"48 notes, more than the voices", flood});
+    timing.push_back({"fast repeats", repeats});
+    timing.push_back({"glissando", gliss});
+    for (int block : {1, 7, 64, 512, 4096}) {
+        for (const auto &[what, events] : timing) {
+            auto proc = initPatchProcessor(tmpDir, block);
+            const float sounding = play(*proc, events, block, 9600);
+            check(sounding > 1e-3f, "No sound (" + what + ", block " + juce::String(block) + "): peak " + juce::String(sounding, 6));
+            checkSilent(*proc, block, what);
+        }
+    }
+
+    // An event past the block's end is clamped, not dropped.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, on(60)}}, 64, 640);
+        juce::AudioBuffer<float> audio(2, 64);
+        juce::MidiBuffer midi;
+        midi.addEvent(off(60), 70);
+        proc->processBlock(audio, midi);
+        checkSilent(*proc, 64, "note-off past the block's end");
+    }
+
+    // Mono note stacks end empty in every release order.
+    const std::vector<std::vector<int>> orders = {{60, 64, 60, 64}, {60, 64, 64, 60}, {60, 64, 67, 64, 60, 67}};
+    for (const auto &order : orders) {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        proc->setRawParamFromUi(dm12::P_POLY_MODE, dm12::POLY_MONO);
+        Events events;
+        std::set<int> down;
+        for (size_t i = 0; i < order.size(); ++i) {
+            const int n = order[i];
+            events.push_back({static_cast<int>(i) * 500, down.count(n) != 0 ? off(n) : on(n)});
+            if (down.count(n) != 0) down.erase(n); else down.insert(n);
+        }
+        play(*proc, events, 64, 9600);
+        checkSilent(*proc, 64, "mono stack, " + juce::String(static_cast<int>(order.size())) + " events");
+    }
+
+    // Changes while keys are held, then the note-offs.
+    const std::vector<std::pair<juce::String, std::function<void(OpenAmDm12Processor &)>>> changes = {
+        {"octave shift", [](OpenAmDm12Processor &p) { p.apvts().getParameter(OpenAmDm12Processor::kOctaveShiftId)->setValueNotifyingHost(1.0f); }},
+        {"transpose", [](OpenAmDm12Processor &p) { p.setGlobalTranspose(7); }},
+        {"poly to mono", [](OpenAmDm12Processor &p) { p.setRawParamFromUi(dm12::P_POLY_MODE, dm12::POLY_MONO); }},
+        {"poly to unison 6", [](OpenAmDm12Processor &p) { p.setRawParamFromUi(dm12::P_POLY_MODE, dm12::POLY_UNI6); }},
+        {"init patch reloaded", [](OpenAmDm12Processor &p) { p.loadInitPatch(); }},
+        {"A/B slot", [](OpenAmDm12Processor &p) { p.selectAbSlot(1); }},
+    };
+    for (const auto &[what, change] : changes) {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, on(60)}, {0, on(64)}, {0, on(67)}}, 64, 4800);
+        change(*proc);
+        play(*proc, {{0, off(60)}, {0, off(64)}, {0, off(67)}}, 64, 4800);
+        checkSilent(*proc, 64, what + " while keys are held");
+    }
+
+    // The arpeggiator stops when its keys are released or when it is turned off.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        proc->setRawParamFromUi(dm12::P_ARP_ON, 1);
+        play(*proc, {{0, on(60)}, {0, on(64)}, {9000, off(60)}, {9000, off(64)}}, 64, 9600);
+        checkSilent(*proc, 64, "ARP keys released");
+    }
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        proc->setRawParamFromUi(dm12::P_ARP_ON, 1);
+        play(*proc, {{0, on(60)}}, 64, 9600);
+        proc->setRawParamFromUi(dm12::P_ARP_ON, 0);
+        play(*proc, {{0, off(60)}}, 64, 4800);
+        checkSilent(*proc, 64, "ARP turned off while it runs");
+    }
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        proc->setRawParamFromUi(dm12::P_ARP_ON, 1);
+        play(*proc, {{0, on(60)}}, 64, 9600);
+        proc->loadInitPatch();
+        play(*proc, {{0, off(60)}}, 64, 4800);
+        proc->setRawParamFromUi(dm12::P_ARP_ON, 1);
+        checkSilent(*proc, 64, "ARP patch replaced while a key is held, then ARP back on");
+    }
+
+    // The host prepares or releases the plugin while keys are held.
+    for (const bool release : {false, true}) {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, on(60)}}, 64, 4800);
+        if (release) proc->releaseResources();
+        proc->prepareToPlay(48000.0, 64);
+        play(*proc, {{0, off(60)}}, 64, 4800);
+        checkSilent(*proc, 64, release ? "releaseResources while a key is held" : "prepareToPlay while a key is held");
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -421,6 +597,7 @@ int main()
     testAbUndoLockRandomizeMutateAndSections(tmpDir);
     testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(tmpDir);
     testLastSessionState(tmpDir);
+    testStuckNotes(tmpDir);
 
     tmpDir.deleteRecursively();
 
