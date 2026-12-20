@@ -2448,8 +2448,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float targetG = targetSmallG / (1.0f + targetSmallG);
 
             const float effRes = std::clamp(vcfResBase + mod.vcfRes + v.dispVcfRes * vintageDrift_, 0.0f, 1.0f);
-            const float resCurve = effRes * effRes * 0.45f + effRes * 0.55f;
-            const float k4 = resCurve * 4.35f;
+            const float resCurve = effRes * effRes * 0.60f + effRes * 0.40f;
+            const float k4 = resCurve * 5.0f;
 
             // VCA amplitude: mod.vcaActive ONLY modulates gated voices; mod.vcaAll modulates all voices
             const float vcaVelScale = (1.0f - vcaVelSens) + vcaVelSens * v.velocity;
@@ -2610,7 +2610,9 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
 
                 const float noise = (effNoiseLvl > 0.001f) ? nextNoiseSample(v) * effNoiseLvl * 0.65f : 0.0f;
                 float mix = osc1 * 0.65f + osc2 * effOsc2Lvl * 0.60f + noise;
-                mix = fastTanh(mix * 1.15f) + 1e-6f * (static_cast<float>((vi & 1) ? 1 : -1));
+                const float exc = (k4 > 3.8f) ? (randBipolar(v.rng) * 1e-4f)
+                                              : (1e-6f * (static_cast<float>((vi & 1) ? 1 : -1)));
+                mix = fastTanh(mix * 1.15f) + exc;
 
                 float u = mix;
                 if (k4 > 1e-4f) {

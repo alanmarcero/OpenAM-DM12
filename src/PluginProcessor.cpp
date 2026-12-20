@@ -651,7 +651,7 @@ void OpenAmDm12Processor::syncPatchBankManager()
             br.id = b.id;
             br.name = b.name;
             br.kind = b.isFactory ? suite::BankKind::Factory : suite::BankKind::User;
-            br.readOnly = b.isFactory;
+            br.readOnly = b.isFactory || b.isExternal;
             br.originalIndex = static_cast<int>(bi);
             br.folderPath = b.sourceFile;
             br.patches.reserve(b.programs.size());
@@ -666,7 +666,7 @@ void OpenAmDm12Processor::syncPatchBankManager()
                 pr.nativeCategory = juce::String(dm12::categoryName(p.category()));
                 pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
                 pr.contentHash = p.contentHash();
-                pr.readOnly = b.isFactory;
+                pr.readOnly = b.isFactory || b.isExternal;
                 pr.sourceFile = b.sourceFile;
                 br.patches.push_back(std::move(pr));
             }
@@ -686,17 +686,28 @@ void OpenAmDm12Processor::rescanUserBanks()
     }
 
     const auto userDir = getUserBanksFolder();
+    int dummy = -1;
     if (userDir.isDirectory()) {
-        juce::Array<juce::File> files;
-        userDir.findChildFiles(files, juce::File::findFiles, true, "*.syx;*.zip");
-        files.sort();
-
-        int dummy = -1;
-        for (const auto &f : files) {
-            if (f.getFileName().startsWith("._")) {
-                continue;
+        for (const auto &f : suite::PatchBankManager::collectPatchFiles(
+                 userDir, ".syx", patchManager_.zipCacheDirectory(), true)) {
+            loadBankFileInternal(f, false, dummy);
+        }
+    }
+    for (const auto &src : patchManager_.externalSources()) {
+        if (!src.enabled) continue;
+        const juce::File target(src.path);
+        if (!target.exists()) continue;
+        for (const auto &f : suite::PatchBankManager::collectPatchFiles(
+                 target, ".syx", patchManager_.zipCacheDirectory(), true)) {
+            size_t before = 0;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                before = banks_.size();
             }
             loadBankFileInternal(f, false, dummy);
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            for (size_t i = before; i < banks_.size(); ++i)
+                banks_[i].isExternal = true;
         }
     }
 
@@ -2424,7 +2435,7 @@ bool OpenAmDm12Processor::renameUserBank(const juce::String &bankId, const juce:
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         for (const auto &b : banks_) {
-            if (b.id == bankId && !b.isFactory) {
+            if (b.id == bankId && !b.isFactory && !b.isExternal) {
                 oldFile = b.sourceFile;
                 break;
             }
@@ -2450,7 +2461,7 @@ bool OpenAmDm12Processor::deleteUserBank(const juce::String &bankId, juce::Strin
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         for (const auto &b : banks_) {
-            if (b.id == bankId && !b.isFactory) {
+            if (b.id == bankId && !b.isFactory && !b.isExternal) {
                 targetFile = b.sourceFile;
                 break;
             }
