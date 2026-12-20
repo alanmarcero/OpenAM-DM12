@@ -1585,27 +1585,53 @@ void testRenderRealSyxBank(const std::string &path)
 
     int audibleCount = 0;
     int nonFiniteCount = 0;
+    int silentCount = 0;
+    int defaultProgCount = 0;
+    int unexpectedSilentCount = 0;
     for (size_t i = 0; i < bank.size(); ++i) {
         eng.reset();
         eng.loadProgram(bank[i]);
         eng.noteOn(60, 0.9f);
         eng.noteOn(64, 0.85f);
         eng.noteOn(67, 0.85f);
-        const auto st = renderSamples(eng, 12000);
+        auto st = renderSamples(eng, 24000); // 0.5 s @ 48 kHz
+        if (st.rmsL <= 1e-4 || st.rmsR <= 1e-4) {
+            const auto stLate = renderSamples(eng, 48000); // +1.0 s (1.5 s total for slow-attack pads)
+            st.allFinite = st.allFinite && stLate.allFinite;
+            st.peak = std::max(st.peak, stLate.peak);
+            st.rmsL = std::max(st.rmsL, stLate.rmsL);
+            st.rmsR = std::max(st.rmsR, stLate.rmsR);
+        }
         if (!st.allFinite) {
             ++nonFiniteCount;
         }
-        if (st.rmsL > 1e-4 || st.rmsR > 1e-4) {
+        const std::string name = bank[i].name();
+        const bool isDefaultName = (name == "Default Program");
+        if (isDefaultName) {
+            ++defaultProgCount;
+        }
+        if (st.rmsL > 1e-4 && st.rmsR > 1e-4) {
             ++audibleCount;
+        } else {
+            ++silentCount;
+            // Behringer Synth Wizards slot 24 'LEON?' has zero osc/noise and 2-pole VCF RES=228 (< self-osc threshold).
+            const bool isOscLess = bank[i].get(P_OSC1_SAW_EN) == 0 && bank[i].get(P_OSC1_PULSE_EN) == 0
+                && bank[i].get(P_OSC2_LEVEL) == 0 && bank[i].get(P_NOISE_LEVEL) == 0;
+            const bool isKnownSilent = isOscLess && name == "LEON?" && bank[i].get(P_VCF_RES) == 228;
+            if (!isKnownSilent) {
+                ++unexpectedSilentCount;
+            }
+            std::cout << "  SILENT " << path << " slot " << i << " '" << name << "'"
+                      << (isKnownSilent ? " [known osc-less 2-pole res=228]" : " [UNEXPECTED]")
+                      << " rmsL=" << st.rmsL << " rmsR=" << st.rmsR << " peak=" << st.peak << "\n";
         }
         eng.allNotesOff();
     }
     check(nonFiniteCount == 0, path + ": every preset must produce 100% finite audio (bad=" + std::to_string(nonFiniteCount) + ")");
-    // Some Behringer SFX/pedal-gated presets require ModWheel/Aftertouch to open VCA/VCF; at least 90% must sound immediately on note-on.
-    check(audibleCount >= static_cast<int>(bank.size() * 9 / 10),
-          path + ": expected >=90% presets audible on triad, got " + std::to_string(audibleCount) + "/" + std::to_string(bank.size()));
+    check(unexpectedSilentCount == 0, path + ": unexpected silent preset slots found (count=" + std::to_string(unexpectedSilentCount) + ")");
     std::cout << "  OK Audio Render: " << path << " (" << audibleCount << "/" << bank.size()
-              << " audible on triad, 0 NaN/Inf)\n";
+              << " audible on triad, defaultNamed=" << defaultProgCount
+              << ", silent=" << silentCount << ", nonFinite=" << nonFiniteCount << ")\n";
 }
 
 } // namespace
