@@ -31,6 +31,7 @@ struct Dm12Bank {
     juce::String id;
     juce::String name;
     bool isFactory = false;
+    bool isExternal = false;
     juce::File sourceFile;
     std::vector<dm12::Dm12Program> programs;
 };

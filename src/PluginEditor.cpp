@@ -1301,12 +1301,20 @@ void OpenAmDm12Editor::openPatchBrowserOverlay()
             lcdState_.showBanner(msg);
             if (browserOverlay_ != nullptr) browserOverlay_->reload();
         };
+        cb.onRescan = [this]() { processor_.rescanUserBanks(); };
         cb.onClose = [this]() {
             processor_.triggerAutoAudition(false);
             panelCanvas_->repaint();
         };
 
         browserOverlay_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchBankManager(), std::move(cb));
+        browserOverlay_->setNativeCategories(
+            {"NONE", "BASS", "PAD", "LEAD", "MONO", "POLY", "STAB", "SFX",
+             "ARP", "SEQ", "PERC", "AMBIENT", "MODULAR", "USER-1", "USER-2", "USER-3", "USER-4"},
+            5);
+        browserOverlay_->setImportBankCtaText(
+            "Import Bank (.syx/.zip)",
+            "Import DeepMind 12 .syx bank, .zip archive, or .scl/.kbm/.tun file (or drag & drop anywhere)");
         addChildComponent(*browserOverlay_);
     }
 
