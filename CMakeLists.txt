@@ -20,6 +20,7 @@ string(STRIP "${PLUGIN_VERSION}" PLUGIN_VERSION)
 project(OpenAMDM12 VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:lambda>)
 
 include(CTest)
 
@@ -155,6 +156,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
             dm12_core
             OpenAMDM12Data
             juce::juce_audio_utils
+            $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags)
@@ -183,6 +185,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
             dm12_core
             OpenAMDM12Data
             juce::juce_audio_utils
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         add_test(NAME dm12_processor_tests
                  COMMAND dm12_processor_tests "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx")
@@ -208,6 +211,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
             dm12_core
             OpenAMDM12Data
             juce::juce_audio_utils
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
     endif()
 endif()
