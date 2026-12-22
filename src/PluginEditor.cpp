@@ -230,7 +230,7 @@ public:
         }
         if (!e.mods.isShiftDown()) {
             const float norm = normFromX(idx, e.position.x);
-            proc_.setMacroValueFromUi(idx, norm);
+            proc_.setMacroValueFromUi(idx, norm, true);
             dragStartVal_ = norm;
             dragStartX_ = e.position.x;
         }
@@ -252,7 +252,7 @@ public:
         const float span = std::max(40.0f, static_cast<float>(getWidth()) / 8.0f);
         const float scale = shift ? 0.20f : 1.0f;
         const float next = std::clamp(dragStartVal_ + (dx / span) * scale, 0.0f, 1.0f);
-        proc_.setMacroValueFromUi(dragging_, next);
+        proc_.setMacroValueFromUi(dragging_, next, true);
         repaint();
     }
 
@@ -274,7 +274,7 @@ public:
         }
         const int idx = hitIndex(e.position);
         if (idx >= 0) {
-            proc_.setMacroValueFromUi(idx, 0.0f);
+            proc_.setMacroValueFromUi(idx, 0.0f, dragging_ == idx);
             repaint();
         }
     }
@@ -409,9 +409,6 @@ OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
     };
     tbCb.onMasterVolumeChanged = [this](float db) {
         processor_.setMasterVolumeFromUi(masterDbToNorm(db));
-        auto s = processor_.getExtendedSettings();
-        s.rt.masterVolumeDb = db;
-        processor_.applyExtendedSettings(s, false);
         panelCanvas_->repaint();
     };
     tbCb.onLimiterModeChanged = [this](int mode) {
@@ -712,7 +709,7 @@ void OpenAmDm12Editor::buildControls()
     addFader(542.0f, "PWM",   "",      dm12::P_OSC1_PWM_DEPTH,  0, false, 20.0f, false, false, true);
     addFader(578.0f, "PITCH", "MOD",   dm12::P_OSC2_PMOD_DEPTH, 0, false, 20.0f, false, false, true);
     addFader(610.0f, "TONE",  "MOD",   dm12::P_OSC2_TMOD_DEPTH, 0, false, 20.0f, false, false, true);
-    addFader(642.0f, "PITCH", "",      dm12::P_OSC2_PITCH,      0, false, 20.0f, false, false, true);
+    addFader(642.0f, "PITCH", "",      dm12::P_OSC2_PITCH,      0, true,  20.0f, false, false, true);
     addFader(674.0f, "LEVEL", "",      dm12::P_OSC2_LEVEL,      0, false, 20.0f, false, false, true);
     addFader(704.0f, "NOISE", "LEVEL", dm12::P_NOISE_LEVEL,     0, false, 20.0f, false, true,  true);
 
@@ -751,7 +748,7 @@ void OpenAmDm12Editor::buildControls()
     addBtn(BtnAction::VcfInvert, 1176.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::White, "INVERT");
 
     // 8. VCA (x = 1262..1310)
-    addFader(1289.0f, "LEVEL", "", dm12::P_VCA_LEVEL, 0, true, 20.0f, true, false, true);
+    addFader(1289.0f, "LEVEL", "", dm12::P_VCA_LEVEL, 0, false, 20.0f, true, false, true);
     addBtn(BtnAction::VcaEdit, 1289.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::Amber, "EDIT");
 
     // 9. HPF (x = 1310..1358)
@@ -808,6 +805,9 @@ float OpenAmDm12Editor::getFaderNormValue(const FaderControl &f) const noexcept
 {
     const int off = resolveFaderParamOffset(f);
     if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
+        if (f.specialKind == 1 && dm12ui::isGlobalTransposeSelected(lcdState_)) {
+            return std::clamp(static_cast<float>(processor_.getGlobalTranspose() + 48) / 96.0f, 0.0f, 1.0f);
+        }
         return 0.5f;
     }
     const auto &m = dm12::paramMeta(off);
@@ -823,6 +823,9 @@ void OpenAmDm12Editor::setFaderNormValue(const FaderControl &f, float norm01, bo
     const float c = std::clamp(norm01, 0.0f, 1.0f);
     const int off = resolveFaderParamOffset(f);
     if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
+        if (f.specialKind == 1 && dm12ui::isGlobalTransposeSelected(lcdState_)) {
+            dm12ui::setSelectedLcdItemNorm(processor_, lcdState_, c);
+        }
         return;
     }
     const auto &m = dm12::paramMeta(off);
@@ -1538,9 +1541,13 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
 {
     const auto &fonts = dm12ui::Fonts::instance();
 
+    const auto clip = g.getClipBounds().toFloat();
+
     // 1. All 26 Hardware Faders
     for (int i = 0; i < static_cast<int>(faders_.size()); ++i) {
         const auto &f = faders_[static_cast<size_t>(i)];
+        if (!clip.intersects(f.trackRect.expanded(26.0f, 32.0f)))
+            continue;
         const float cx = f.trackRect.getCentreX();
         const bool isActive = (dragTarget_ == DragTarget::Fader && dragIndex_ == i);
         const bool isHover = (hoveredFader_ == i);
@@ -1570,10 +1577,15 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
         }
     }
 
-    dm12ui::drawEnvCurveGlyphs(g, {1532.0f, 94.0f, 18.0f, 96.0f}, lcdState_.envCurvesMode);
-    drawLfoWaveformMatrix(g);
-    dm12ui::drawGraphicLcd(g, lcdBezelLogicalRect(), processor_, lcdState_, telem, reducedMotion_);
-    dm12ui::drawRotaryDial(g, rotaryCenter_, rotaryRadius_, rotaryAngle_, hoveredRotary_);
+    if (clip.intersects(juce::Rectangle<float>(1528.0f, 90.0f, 26.0f, 104.0f)))
+        dm12ui::drawEnvCurveGlyphs(g, {1532.0f, 94.0f, 18.0f, 96.0f}, lcdState_.envCurvesMode);
+    if (clip.getX() < 260.0f)
+        drawLfoWaveformMatrix(g);
+    const auto lcdRect = lcdBezelLogicalRect();
+    if (clip.intersects(lcdRect.expanded(6.0f)))
+        dm12ui::drawGraphicLcd(g, lcdRect, processor_, lcdState_, telem, reducedMotion_);
+    if (clip.intersects(juce::Rectangle<float>(rotaryRadius_ * 2.6f, rotaryRadius_ * 2.6f).withCentre(rotaryCenter_)))
+        dm12ui::drawRotaryDial(g, rotaryCenter_, rotaryRadius_, rotaryAngle_, hoveredRotary_);
 
     // 5. Hardware Backlit Buttons (skip lower-deck OctDown/OctUp when collapsed)
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
@@ -1581,6 +1593,8 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
         if (!keyboardVisible_ && (b.action == BtnAction::OctDown || b.action == BtnAction::OctUp)) {
             continue;
         }
+        if (!clip.intersects(b.rect.expanded(26.0f, 18.0f)))
+            continue;
         const float cx = b.rect.getCentreX();
         if (b.oscGlyph != 0) {
             dm12ui::drawOscWaveGlyph(g, {cx - 9.0f, b.rect.getY() - 13.0f, 18.0f, 9.0f},
@@ -1601,12 +1615,17 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
                                   pressedButton_ == i, hoveredButton_ == i);
     }
 
-    drawVoiceAndOctaveLeds(g, telem);
+    if (clip.getBottom() > 244.0f && clip.getY() < 272.0f)
+        drawVoiceAndOctaveLeds(g, telem);
 
     if (!keyboardVisible_) {
-        drawCompactPerformanceStrip(g, telem);
+        if (clip.getBottom() > 280.0f)
+            drawCompactPerformanceStrip(g, telem);
         return;
     }
+
+    if (clip.getBottom() <= 290.0f)
+        return;
 
     // Full Expanded Mode: Lower-left Performance Bay + 49-key keybed
     dm12ui::drawPerformanceKnob(g, volKnobCenter_, perfKnobRadius_, processor_.getMasterVolume(), hoveredVol_, "VOLUME");
@@ -1627,13 +1646,15 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
     dm12ui::drawModPitchWheel(g, modWheelLogicalRect(), modVis * 2.0f - 1.0f, false, hoveredMod_);
 
     // 49-key keybed highlight in unified raw MIDI coordinate space (consistent when octaveShift != 0)
-    std::array<bool, 128> pressed{};
-    for (int midi = 36; midi <= 84; ++midi) {
-        pressed[static_cast<size_t>(midi)] = processor_.isKeyDownUi(midi)
-                                          || (qwertyMidiRefCount_[static_cast<size_t>(midi)] > 0)
-                                          || (activeMouseKeyMidi_ == midi);
+    if (clip.getRight() > 220.0f) {
+        std::array<bool, 128> pressed{};
+        for (int midi = 36; midi <= 84; ++midi) {
+            pressed[static_cast<size_t>(midi)] = processor_.isKeyDownUi(midi)
+                                              || (qwertyMidiRefCount_[static_cast<size_t>(midi)] > 0)
+                                              || (activeMouseKeyMidi_ == midi);
+        }
+        dm12ui::drawKeybed(g, pressed, hoveredKeyMidi_);
     }
-    dm12ui::drawKeybed(g, pressed, hoveredKeyMidi_);
 }
 
 void OpenAmDm12Editor::paint(juce::Graphics &g)
@@ -1727,28 +1748,36 @@ void OpenAmDm12Editor::timerCallback()
         }
     }
 
-    syncToolbarState(fullTelem);
+    const uint32_t uiGen = processor_.getUiChangeCounter();
+    const uint32_t ccRev = processor_.midiCc().revision();
+    const bool controlsChanged = !toolbarSyncedOnce_ || (uiGen != lastUiChangeCounter_) || (ccRev != lastMidiCcRevision_);
+    if (controlsChanged) {
+        syncToolbarState(fullTelem);
+        toolbarSyncedOnce_ = true;
+    } else if (toolbar_ != nullptr) {
+        const auto &dspTelem = useSyntheticTelem_ ? syntheticTelem_ : fullTelem.dsp;
+        toolbar_->updateTelemetry(dspTelem.peakL, dspTelem.peakR,
+                                  fullTelem.limiterGrDb, fullTelem.clipped,
+                                  dspTelem.activeVoiceCount, fullTelem.cpuLoadPct);
+    }
     if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible()) {
         settingsOverlay_->refreshLiveStatus();
     }
 
-    // Idle repaint gating: only repaint PanelCanvas when visible state actually changed!
-    const uint32_t uiGen = processor_.getUiChangeCounter();
-    const uint32_t ccRev = processor_.midiCc().revision();
+    // Idle repaint gating: separate full panel edits from tiny OLED LFO animation!
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const bool bannerVis = lcdState_.transientBanner.isNotEmpty() && nowSec < lcdState_.bannerExpireTime;
 
-    const bool phaseMoved = !reducedMotion_ && (telem.activeVoiceCount > 0 || std::abs(telem.lfo1Phase - lastLfo1Phase_) > 0.025f);
-    const bool dirty = (uiGen != lastUiChangeCounter_)
-                    || (ccRev != lastMidiCcRevision_)
-                    || (telem.activeVoiceCount != lastActiveVoices_)
-                    || (telem.seqCurrentStep != lastSeqStep_)
-                    || (std::abs(telem.modWheel - lastTelemModWheel_) > 0.003f)
-                    || (std::abs(telem.pitchWheel - lastTelemPitchWheel_) > 0.003f)
-                    || (bannerVis != lastBannerVisible_)
-                    || phaseMoved;
+    const bool fullDirty = controlsChanged
+                        || (telem.activeVoiceCount != lastActiveVoices_)
+                        || (telem.seqCurrentStep != lastSeqStep_)
+                        || (std::abs(telem.modWheel - lastTelemModWheel_) > 0.003f)
+                        || (std::abs(telem.pitchWheel - lastTelemPitchWheel_) > 0.003f)
+                        || (bannerVis != lastBannerVisible_)
+                        || (!reducedMotion_ && telem.activeVoiceCount > 0);
+    const bool lfoPhaseMoved = !reducedMotion_ && std::abs(telem.lfo1Phase - lastLfo1Phase_) > 0.025f;
 
-    if (dirty) {
+    if (fullDirty) {
         lastUiChangeCounter_ = uiGen;
         lastMidiCcRevision_ = ccRev;
         lastActiveVoices_ = telem.activeVoiceCount;
@@ -1762,6 +1791,10 @@ void OpenAmDm12Editor::timerCallback()
         if (macroStrip_ != nullptr && macroStripVisible_) {
             macroStrip_->repaint();
         }
+    } else if (lfoPhaseMoved) {
+        lastLfo1Phase_ = telem.lfo1Phase;
+        if (lcdState_.page == dm12ui::LcdPage::Prog)
+            panelCanvas_->repaint(lcdBezelLogicalRect().expanded(4.0f).getSmallestIntegerContainer());
     }
 }
 
@@ -2299,6 +2332,9 @@ void OpenAmDm12Editor::panelMouseDoubleClick(const juce::MouseEvent &e)
                     ? static_cast<uint8_t>(static_cast<int8_t>(m.defaultVal))
                     : static_cast<uint8_t>(m.defaultVal);
                 processor_.setRawParamFromUi(off, defByte);
+                panelCanvas_->repaint();
+            } else if (f.specialKind == 1 && dm12ui::isGlobalTransposeSelected(lcdState_)) {
+                processor_.setGlobalTranspose(0);
                 panelCanvas_->repaint();
             }
             return;

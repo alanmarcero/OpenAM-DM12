@@ -775,7 +775,7 @@ void OpenAmDm12Processor::prepareToPlay(double sampleRate, int samplesPerBlock)
     const auto effLimMode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
     safetyLimiter_.setMode(effLimMode);
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
-    safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
+    safetyLimiter_.setMasterVolumeDb(0.0f);
 
     const int lat = engine_.oversamplerLatencySamples() + safetyLimiter_.latencySamples();
     desiredLatencySamples_.store(lat, std::memory_order_release);
@@ -930,7 +930,7 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
     const auto effLimMode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
     safetyLimiter_.setMode(effLimMode);
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
-    safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
+    safetyLimiter_.setMasterVolumeDb(0.0f);
 
     // Record desired latency atomically (NEVER call setLatencySamples on audio thread!)
     const int desiredLat = engine_.oversamplerLatencySamples() + safetyLimiter_.latencySamples();
@@ -1140,6 +1140,12 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
                         const float v = std::clamp(effVal, 0.0f, 1.0f);
                         masterVolCache_.store(v, std::memory_order_relaxed);
                         engine_.setMasterVolume(v);
+                        return;
+                    }
+                    if (idCode == kSpecialOctaveShift) {
+                        const int oct = std::clamp(static_cast<int>(std::lround(effVal)), -2, 2);
+                        octaveShiftCache_.store(oct, std::memory_order_relaxed);
+                        engine_.setOctaveShift(oct);
                         return;
                     }
                     if (idCode <= kSpecialMacroBase && idCode > kSpecialMacroBase - suite::ExtendedSettings::kNumMacros) {
@@ -1608,7 +1614,7 @@ float OpenAmDm12Processor::getMacroValue(int macroIdx) const noexcept
     return macroValues_[static_cast<size_t>(macroIdx)].load(std::memory_order_relaxed);
 }
 
-void OpenAmDm12Processor::setMacroValueFromUi(int macroIdx, float norm01)
+void OpenAmDm12Processor::setMacroValueFromUi(int macroIdx, float norm01, bool duringGesture)
 {
     if (macroIdx < 0 || macroIdx >= suite::ExtendedSettings::kNumMacros) {
         return;
@@ -1619,6 +1625,10 @@ void OpenAmDm12Processor::setMacroValueFromUi(int macroIdx, float norm01)
         extendedSettings_.macros[static_cast<size_t>(macroIdx)].value = clamped;
     }
     if (auto *p = apvts_.getParameter(macroIdForIndex(macroIdx))) {
+        if (duringGesture) {
+            p->setValueNotifyingHost(clamped);
+            return;
+        }
         p->beginChangeGesture();
         p->setValueNotifyingHost(clamped);
         p->endChangeGesture();

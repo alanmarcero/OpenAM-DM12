@@ -50,7 +50,7 @@ inline float pan(int slot, int count)
     if (slot == 0 || slot > pairs * 2)
         return 0.0f;
     const int pair = (slot + 1) / 2;
-    const float width = static_cast<float>(pair) / static_cast<float>(pairs);
+    const float width = std::sqrt(static_cast<float>(pair) / static_cast<float>(pairs));
     return ((slot ^ pair) & 1) ? width : -width;
 }
 
