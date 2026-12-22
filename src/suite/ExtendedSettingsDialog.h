@@ -384,12 +384,20 @@ private:
 
         addCombo(12, y, "Mono Note Priority:", {"Last", "Low", "High"},
                  settings_.rt.notePriority, [this](int idx) { settings_.rt.notePriority = idx; emitChange(); });
-        y += 30;
+        addCombo(376, y, "Unison Model:", {"Classic", "Analog (60% detune)", "Analog (full detune)"}, settings_.rt.unisonModel,
+                 [this](int idx) { settings_.rt.unisonModel = idx; emitChange(); });
 
+        y += 30;
         addSlider(12, y, "Analog Voice Dispersion:", 0.0, 1.0, 0.01, settings_.rt.vintageDrift,
                   [this](double v) { settings_.rt.vintageDrift = static_cast<float>(v); emitChange(); });
         addSlider(376, y, "Stereo Voice Spread:", 0.0, 1.0, 0.01, settings_.rt.voiceSpread,
                   [this](double v) { settings_.rt.voiceSpread = static_cast<float>(v); emitChange(); });
+
+        y += 30;
+        addSlider(12, y, "Unison Vintage:", 0.0, 1.0, 0.01, settings_.rt.unisonVintage,
+                  [this](double v) { settings_.rt.unisonVintage = static_cast<float>(v); emitChange(); });
+        addSlider(376, y, "Unison Body:", 0.0, 1.0, 0.01, settings_.rt.unisonBody,
+                  [this](double v) { settings_.rt.unisonBody = static_cast<float>(v); emitChange(); });
 
         return page;
     }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
 #include "Dm12Engine.h"
+#include "UnisonAudio.h"
 #include "Dm12Program.h"
 #include "Dm12Syx.h"
 
@@ -78,6 +79,43 @@ double highFreqEnergy(const std::vector<float> &sig)
         sum += d * d;
     }
     return std::sqrt(sum / std::max<size_t>(1, sig.size()));
+}
+
+void testAnalogUnison()
+{
+    auto render = [](int mode, int model, int reset, int detune) {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 128);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, mode);
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC1_PULSE_EN, 0);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_VCA_PAN_SPREAD, 0);
+        p.set(P_OSC_KEY_RESET, reset);
+        p.set(P_UNISON_DETUNE, detune);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.setVintageDrift(detune ? 0.15f : 0.0f);
+        eng.setAnalogUnison(model, 1.0f, 1.0f);
+        eng.noteOn(60, 0.9f);
+        std::vector<float> mono;
+        const auto st = renderSamples(eng, detune ? 96000 : 4800, &mono);
+        check(st.allFinite && st.peak < 1.5f, "Analog unison must stay finite and within headroom");
+        if (model && !reset)
+            check(st.rmsL > 0.005, "Analog unison should not cancel at zero detune");
+        return mono;
+    };
+    for (int mode : {POLY_UNI2, POLY_UNI3, POLY_UNI4, POLY_UNI6, POLY_UNI12, POLY_MONO4}) {
+        render(mode, 1, 0, 0);
+        check(render(mode, 1, 1, 0) == render(mode, 0, 1, 0), "Honor explicit DCO key reset");
+    }
+    for (int mode : {POLY_UNI4, POLY_UNI12}) {
+        const double dip = unison_test::dipDb(render(mode, 1, 0, 51));
+        check(dip > -7.0 && dip > unison_test::dipDb(render(mode, 0, 0, 51)),
+              "Analog DCO fundamental dip " + std::to_string(dip));
+    }
 }
 
 void test36VoicePolyphonyAndUnison()
@@ -1640,6 +1678,7 @@ int main(int argc, char **argv)
 {
     std::cout << "[dm12_engine_tests] Running 36-voice DSP engine verification...\n";
     test36VoicePolyphonyAndUnison();
+    testAnalogUnison();
     testOscillatorsSyncAndToneMod();
     testFiltersSelfOscHpfAndBassBoost();
     testVariableCurveEnvelopesAndLfos();
