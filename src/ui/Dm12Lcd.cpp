@@ -1040,9 +1040,7 @@ bool handleLcdMouseDrag(juce::Point<float> pos,
     return true;
 }
 
-namespace {
-
-bool isGlobalTransposeSelected(const Dm12LcdState &state)
+bool isGlobalTransposeSelected(const Dm12LcdState &state) noexcept
 {
     const auto items = state.getMenuItemsForCurrentPage();
     if (items.empty()) {
@@ -1051,8 +1049,6 @@ bool isGlobalTransposeSelected(const Dm12LcdState &state)
     const size_t idx = static_cast<size_t>(std::clamp(state.selectedRow, 0, static_cast<int>(items.size()) - 1));
     return items[idx].customAction == 7;
 }
-
-} // namespace
 
 void adjustSelectedLcdItem(OpenAmDm12Processor &proc, Dm12LcdState &state, int deltaSteps)
 {

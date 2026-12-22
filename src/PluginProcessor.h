@@ -128,7 +128,7 @@ public:
     int getOctaveShift() const noexcept;
 
     float getMacroValue(int macroIdx) const noexcept;
-    void setMacroValueFromUi(int macroIdx, float norm01);
+    void setMacroValueFromUi(int macroIdx, float norm01, bool duringGesture = false);
     void assignParamToMacro(const juce::String &paramId, int macroIdx);
     int getAssignedMacroForParam(const juce::String &paramId) const;
 
