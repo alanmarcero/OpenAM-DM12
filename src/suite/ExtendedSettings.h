@@ -618,6 +618,9 @@ struct RtSettings
     int scaleLockType = 0;
     float vintageDrift = 0.15f;
     float voiceSpread = 0.0f;
+    int unisonModel = 0;
+    float unisonVintage = 1.0f;
+    float unisonBody = 1.0f;
     bool authenticDac = true;
 
     double masterTuneA4Hz = 440.0;
@@ -703,6 +706,9 @@ struct ExtendedSettings
         xml->setAttribute("scaleLockType", rt.scaleLockType);
         xml->setAttribute("vintageDrift", static_cast<double>(rt.vintageDrift));
         xml->setAttribute("voiceSpread", static_cast<double>(rt.voiceSpread));
+        xml->setAttribute("unisonModel", rt.unisonModel);
+        xml->setAttribute("unisonVintage", static_cast<double>(rt.unisonVintage));
+        xml->setAttribute("unisonBody", static_cast<double>(rt.unisonBody));
         xml->setAttribute("authenticDac", rt.authenticDac);
         xml->setAttribute("sclFilePath", sclFilePath);
         xml->setAttribute("kbmFilePath", kbmFilePath);
@@ -784,6 +790,10 @@ struct ExtendedSettings
         rt.scaleLockType = std::clamp(xml->getIntAttribute("scaleLockType", rt.scaleLockType), 0, 11);
         rt.vintageDrift = static_cast<float>(std::clamp(xml->getDoubleAttribute("vintageDrift", rt.vintageDrift), 0.0, 1.0));
         rt.voiceSpread = static_cast<float>(std::clamp(xml->getDoubleAttribute("voiceSpread", rt.voiceSpread), 0.0, 1.0));
+        // Old sessions must recall Classic even after an Analog session.
+        rt.unisonModel = std::clamp(xml->getIntAttribute("unisonModel", 0), 0, 2);
+        rt.unisonVintage = static_cast<float>(std::clamp(xml->getDoubleAttribute("unisonVintage", 1.0), 0.0, 1.0));
+        rt.unisonBody = static_cast<float>(std::clamp(xml->getDoubleAttribute("unisonBody", 1.0), 0.0, 1.0));
         rt.authenticDac = xml->getBoolAttribute("authenticDac", rt.authenticDac);
         sclFilePath = xml->getStringAttribute("sclFilePath", sclFilePath);
         kbmFilePath = xml->getStringAttribute("kbmFilePath", kbmFilePath);

@@ -910,6 +910,7 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
     engine_.setMpeConfig(rt.mpeEnabled, rt.mpeLowerZone, rt.mpeMemberChannels, rt.mpePitchBendRange);
     engine_.setScaleLock(rt.scaleLockRoot, rt.scaleLockType);
     engine_.setVintageDrift(rt.vintageDrift);
+    engine_.setAnalogUnison(rt.unisonModel, rt.unisonVintage, rt.unisonBody);
     engine_.setVoiceSpread(rt.voiceSpread);
     engine_.setPolyphonyLimit(rt.polyphonyLimit);
     engine_.setVoiceStealPriority(rt.voiceStealPriority);
@@ -2693,6 +2694,7 @@ juce::File OpenAmDm12Processor::renderPreviewWavFile() const
     offline.setOversamplingFactor(osFac);
     offline.setMasterVolume(getMasterVolume());
     offline.setVintageDrift(settings.rt.vintageDrift);
+    offline.setAnalogUnison(settings.rt.unisonModel, settings.rt.unisonVintage, settings.rt.unisonBody);
     offline.setVoiceSpread(settings.rt.voiceSpread);
     {
         std::array<float, 128> tbl{};
@@ -3055,6 +3057,12 @@ void OpenAmDm12Processor::setStateInformation(const void *data, int sizeInBytes)
             applyExtendedSettings(ext, false);
             if (ext.sclFilePath.isNotEmpty()) loadScalaFile(juce::File(ext.sclFilePath));
             else if (ext.tunFilePath.isNotEmpty()) loadTunFile(juce::File(ext.tunFilePath));
+        } else {
+            auto ext = getExtendedSettings();
+            ext.rt.unisonModel = 0;
+            ext.rt.unisonVintage = 1.0f;
+            ext.rt.unisonBody = 1.0f;
+            applyExtendedSettings(ext, false);
         }
         if (auto *abXml = xml->getChildByName("OpenAMAbCompare")) {
             abSlots_.fromXml(abXml);

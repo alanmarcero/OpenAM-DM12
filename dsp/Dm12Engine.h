@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
 #pragma once
 
+#include "AnalogUnison.h"
 #include "Dm12Program.h"
 
 #include <array>
@@ -122,6 +123,7 @@ public:
 
     // Analog dispersion & voice allocation policy
     void setVintageDrift(float norm01) noexcept;
+    void setAnalogUnison(int model, float vintage, float body) noexcept;
     void setVoiceSpread(float norm01) noexcept;
     void setPolyphonyLimit(int limit) noexcept;
     void setVoiceStealPriority(int mode) noexcept;   // 0=Oldest,1=Quietest,2=Lowest,3=Highest
@@ -277,6 +279,12 @@ private:
         int midiChannel = 0;  // 0..15 for MPE / poly aftertouch
         int unisonIndex = 0;
         int unisonCount = 1;
+        int tuningSlot = 0; // independent of the modulation matrix's Uni Voice index
+        openam_unison::Body body;
+        openam_unison::Transition transition;
+        float stackPan = 0.0f;
+        uint64_t idleSamples = 0;
+        float lastHz1 = 0.0f, lastHz2 = 0.0f;
         uint64_t age = 0;
 
         float velocity = 1.0f;
@@ -447,6 +455,7 @@ private:
     int scaleLockType_ = 0;
 
     // Dispersion & voice policy
+    openam_unison::Settings unison_;
     float vintageDrift_ = 0.0f;
     float voiceSpread_ = 0.0f;
     int polyphonyLimit_ = 0;
