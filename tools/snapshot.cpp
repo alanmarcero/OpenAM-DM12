@@ -16,7 +16,7 @@ int gFailures = 0;
 void check(bool cond, const juce::String &msg)
 {
     if (!cond) {
-        std::cerr << "FAIL: " << msg << "\n";
+        std::cerr << "FAIL: " << msg.toStdString() << "\n";
         ++gFailures;
     }
 }
@@ -25,7 +25,7 @@ juce::Image renderComponent(juce::Component &comp, float pixelScale = 1.0f)
 {
     const int w = std::max(1, static_cast<int>(std::lround(static_cast<float>(comp.getWidth()) * pixelScale)));
     const int h = std::max(1, static_cast<int>(std::lround(static_cast<float>(comp.getHeight()) * pixelScale)));
-    juce::Image img(juce::Image::ARGB, w, h, true);
+    juce::Image img(juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
     {
         juce::Graphics g(img);
         g.addTransform(juce::AffineTransform::scale(pixelScale));
@@ -82,6 +82,15 @@ dm12::Telemetry makeDemoTelemetry()
     t.modWheel = 0.35f;
     t.peakL = 0.62f;
     t.peakR = 0.58f;
+    t.effectiveBpm = 120;
+    t.scopeActive = true;
+    for (int i = 0; i < dm12::SCOPE_POINTS; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(dm12::SCOPE_POINTS - 1);
+        const float p = std::fmod(u * 2.0f, 1.0f);
+        const float saw = 1.0f - std::exp(-p * 18.0f) * std::cos(p * 18.849556f) * 0.22f - 2.0f * p;
+        const float sub = (p < 0.5f) ? 0.35f : -0.35f;
+        t.scopeWave[static_cast<size_t>(i)] = std::clamp(-(saw * 0.62f + sub), -0.92f, 0.92f);
+    }
     for (int i = 0; i < 6; ++i) {
         t.voiceLevels[static_cast<size_t>(i)] = 0.92f - static_cast<float>(i) * 0.08f;
     }
@@ -131,6 +140,37 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
 
     ed->setKeyboardVisibleForTesting(true);
     ed->applyZoomScalePreset(1.00f);
+
+    // 3b. All UI themes, MacroStrip toggle, and secondary LCD pages render cleanly without layout overlap
+    for (const auto theme : {suite::UiTheme::Original, suite::UiTheme::DarkGraphite, suite::UiTheme::HighContrast}) {
+        auto s = proc.getExtendedSettings();
+        s.theme = theme;
+        s.macroStripVisible = true;
+        proc.applyExtendedSettings(s, false);
+        ed->setKeyboardVisibleForTesting(true);
+        juce::String repExp;
+        check(ed->verifyLayoutInvariants(repExp), "Theme/MacroStrip expanded layout invariant failed:\n" + repExp);
+        (void)renderComponent(*ed, 1.0f);
+
+        ed->setKeyboardVisibleForTesting(false);
+        juce::String repCmp;
+        check(ed->verifyLayoutInvariants(repCmp), "Theme/MacroStrip compact layout invariant failed:\n" + repCmp);
+        (void)renderComponent(*ed, 1.0f);
+    }
+    {
+        auto s = proc.getExtendedSettings();
+        s.theme = suite::UiTheme::Original;
+        s.macroStripVisible = false;
+        proc.applyExtendedSettings(s, false);
+        ed->setKeyboardVisibleForTesting(true);
+    }
+    for (const auto pg : {dm12ui::LcdPage::PolyEdit, dm12ui::LcdPage::EnvEdit, dm12ui::LcdPage::ArpEdit,
+                          dm12ui::LcdPage::Global, dm12ui::LcdPage::Compare, dm12ui::LcdPage::Write,
+                          dm12ui::LcdPage::FxBypassed}) {
+        ed->setLcdPageForTesting(pg);
+        (void)renderComponent(*ed, 1.0f);
+    }
+    ed->setLcdPageForTesting(dm12ui::LcdPage::Prog);
 
     // 4. Pixel determinism check across two independent full renders
     ed->setSyntheticTelemetryForTesting(makeDemoTelemetry());

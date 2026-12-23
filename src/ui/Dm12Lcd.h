@@ -86,7 +86,7 @@ bool handleLcdMouseDrag(juce::Point<float> pos,
                         OpenAmDm12Processor &proc,
                         Dm12LcdState &state);
 
-bool isGlobalTransposeSelected(const Dm12LcdState &state) noexcept;
+int selectedLcdCustomAction(const Dm12LcdState &state) noexcept;
 void adjustSelectedLcdItem(OpenAmDm12Processor &proc, Dm12LcdState &state, int deltaSteps);
 void setSelectedLcdItemNorm(OpenAmDm12Processor &proc, Dm12LcdState &state, float norm01);
 

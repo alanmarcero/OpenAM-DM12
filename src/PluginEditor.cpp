@@ -617,9 +617,11 @@ void OpenAmDm12Editor::applyUiSettings(const suite::ExtendedSettings &s, bool up
     if (sectionZoom_ != nullptr) {
         sectionZoom_->setReducedMotion(reducedMotion_);
         if (kbChanged) {
+            sectionZoom_->zoomTo(-1);
             const int ph = activePanelLogicalHeight();
             sectionZoom_->setPanelSize(static_cast<float>(dm12ui::PANEL_W), static_cast<float>(ph));
             panelCanvas_->setBounds(0, 0, dm12ui::PANEL_W, ph);
+            configureSectionZoom();
         }
     }
 
@@ -647,6 +649,9 @@ void OpenAmDm12Editor::configureSectionZoom()
         {{1262.0f, 40.0f,  48.0f, 200.0f}, {1263.0f, 41.0f,  46.0f, 19.0f}}, // 7: VCA
         {{1310.0f, 40.0f,  48.0f, 200.0f}, {1311.0f, 41.0f,  46.0f, 19.0f}}, // 8: HPF
         {{1358.0f, 40.0f, 200.0f, 200.0f}, {1410.0f, 41.0f,  96.0f, 19.0f}}, // 9: ENVELOPES
+        keyboardVisible_
+            ? szoom::Section{{42.0f, 346.0f, 192.0f, 118.0f}, {114.0f, 349.0f, 48.0f, 16.0f}}
+            : szoom::Section{{744.0f, 288.0f, 430.0f, 38.0f}, {748.0f, 297.0f, 50.0f, 18.0f}}, // 10: UNISON
     };
     sectionZoom_->setSections(std::move(secs));
 }
@@ -766,11 +771,11 @@ void OpenAmDm12Editor::buildControls()
     addBtn(BtnAction::EnvCurves, 1528.0f, 220.0f, 24.0f, 18.0f, dm12ui::LedColor::Cyan,  "CURVES");
 
     // 11. Lower-left performance octave & OpenAM-01 style UNISON controls
-    addBtn(BtnAction::OctDown,      59.0f, 320.0f, 20.0f, 17.0f, dm12ui::LedColor::White, "", "OCT v");
-    addBtn(BtnAction::OctUp,       216.0f, 320.0f, 20.0f, 17.0f, dm12ui::LedColor::White, "", "OCT ^");
-    addBtn(BtnAction::UnisonOn,     76.0f, 386.0f, 24.0f, 15.0f, dm12ui::LedColor::Cyan,  "ON/OFF");
-    addBtn(BtnAction::UnisonPoly,  137.0f, 386.0f, 24.0f, 15.0f, dm12ui::LedColor::Cyan,  "POLY");
-    addBtn(BtnAction::UnisonAnalog,198.0f, 386.0f, 24.0f, 15.0f, dm12ui::LedColor::Cyan,  "ANALOG");
+    addBtn(BtnAction::OctDown,       58.0f, 311.0f, 20.0f, 16.0f, dm12ui::LedColor::White, "", "OCT-");
+    addBtn(BtnAction::OctUp,        218.0f, 311.0f, 20.0f, 16.0f, dm12ui::LedColor::White, "", "OCT+");
+    addBtn(BtnAction::UnisonOn,      74.0f, 388.0f, 26.0f, 15.0f, dm12ui::LedColor::Cyan,  "ON/OFF");
+    addBtn(BtnAction::UnisonPoly,   138.0f, 388.0f, 26.0f, 15.0f, dm12ui::LedColor::Cyan,  "POLY");
+    addBtn(BtnAction::UnisonAnalog, 202.0f, 388.0f, 26.0f, 15.0f, dm12ui::LedColor::Cyan,  "ANALOG");
 }
 
 int OpenAmDm12Editor::resolveFaderParamOffset(const FaderControl &f) const noexcept
@@ -804,12 +809,33 @@ int OpenAmDm12Editor::paramOffsetForButton(BtnAction action) const noexcept
     }
 }
 
+juce::Rectangle<float> OpenAmDm12Editor::activeButtonRect(const ButtonControl &b) const noexcept
+{
+    if (keyboardVisible_) {
+        return b.rect;
+    }
+    switch (b.action) {
+        case BtnAction::OctDown:      return compactOctDownRect();
+        case BtnAction::OctUp:        return compactOctUpRect();
+        case BtnAction::UnisonOn:     return compactUniOnRect();
+        case BtnAction::UnisonPoly:   return compactUniPolyRect();
+        case BtnAction::UnisonAnalog: return compactUniAnalogRect();
+        default:                      return b.rect;
+    }
+}
+
 float OpenAmDm12Editor::getFaderNormValue(const FaderControl &f) const noexcept
 {
     const int off = resolveFaderParamOffset(f);
     if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
-        if (f.specialKind == 1 && dm12ui::isGlobalTransposeSelected(lcdState_)) {
-            return std::clamp(static_cast<float>(processor_.getGlobalTranspose() + 48) / 96.0f, 0.0f, 1.0f);
+        if (f.specialKind == 1) {
+            switch (dm12ui::selectedLcdCustomAction(lcdState_)) {
+                case 7:  return std::clamp(static_cast<float>(processor_.getGlobalTranspose() + 48) / 96.0f, 0.0f, 1.0f);
+                case 17: return std::clamp(static_cast<float>(processor_.getUnisonVoices() - 2) / 22.0f, 0.0f, 1.0f);
+                case 18: return processor_.isUnisonPoly() ? 1.0f : 0.0f;
+                case 19: return std::clamp(static_cast<float>(processor_.getAnalogUnisonModel()) / 2.0f, 0.0f, 1.0f);
+                default: break;
+            }
         }
         return 0.5f;
     }
@@ -826,7 +852,7 @@ void OpenAmDm12Editor::setFaderNormValue(const FaderControl &f, float norm01, bo
     const float c = std::clamp(norm01, 0.0f, 1.0f);
     const int off = resolveFaderParamOffset(f);
     if (off < 0 || off >= dm12::RAW_PROGRAM_SIZE) {
-        if (f.specialKind == 1 && dm12ui::isGlobalTransposeSelected(lcdState_)) {
+        if (f.specialKind == 1 && dm12ui::selectedLcdCustomAction(lcdState_) != 0) {
             dm12ui::setSelectedLcdItemNorm(processor_, lcdState_, c);
         }
         return;
@@ -985,8 +1011,9 @@ void OpenAmDm12Editor::handleButtonClick(BtnAction action)
             const auto items = lcdState_.getMenuItemsForCurrentPage();
             if (!items.empty()) {
                 const int idx = std::clamp(lcdState_.selectedRow, 0, static_cast<int>(items.size()) - 1);
-                if (items[static_cast<size_t>(idx)].customAction != 0) {
-                    handleGlobalOrWriteAction(items[static_cast<size_t>(idx)].customAction);
+                const int act = items[static_cast<size_t>(idx)].customAction;
+                if (act != 0 && act != 7 && act != 17 && act != 18 && act != 19) {
+                    handleGlobalOrWriteAction(act);
                     break;
                 }
             }
@@ -1133,6 +1160,17 @@ void OpenAmDm12Editor::handleGlobalOrWriteAction(int actionId)
         case 15:
             processor_.toggleCompare();
             break;
+        case 17: {
+            const int next = (processor_.getUnisonVoices() >= 24) ? 2 : (processor_.getUnisonVoices() + 1);
+            processor_.setUnisonVoicesFromUi(next);
+            break;
+        }
+        case 18:
+            processor_.setUnisonPolyFromUi(!processor_.isUnisonPoly());
+            break;
+        case 19:
+            processor_.cycleAnalogUnisonModelFromUi();
+            break;
         default:
             break;
     }
@@ -1168,6 +1206,11 @@ void OpenAmDm12Editor::showSectionContextMenu(int sectionIdx, juce::Point<int> s
                     : (lcdState_.selectedEnv == 1 ? Dm12SectionKind::Env2 : Dm12SectionKind::Env3);
             randScope = Dm12RandomizeScope::EnvsLfos;
             secTitle = (lcdState_.selectedEnv == 0) ? "VCA Env" : (lcdState_.selectedEnv == 1 ? "VCF Env" : "MOD Env");
+            break;
+        case 10:
+            secKind = Dm12SectionKind::VcaPoly;
+            randScope = Dm12RandomizeScope::Full;
+            secTitle = "Unison & Poly";
             break;
         default: break;
     }
@@ -1549,13 +1592,25 @@ void OpenAmDm12Editor::drawCompactPerformanceStrip(juce::Graphics &g, const dm12
                                 hoveredPorta_, "", "", "");
     g.setFont(dm12ui::Fonts::instance().makeCond(9.0f));
     g.setColour(juce::Colour(0xFFCDD4DC));
-    g.drawText("VOL",   juce::Rectangle<float>(96.0f, 300.0f, 30.0f, 14.0f), juce::Justification::centredLeft);
-    g.drawText("PORTA", juce::Rectangle<float>(172.0f, 300.0f, 30.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText("VOL",   juce::Rectangle<float>(88.0f,  300.0f, 26.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText("PORTA", juce::Rectangle<float>(158.0f, 300.0f, 34.0f, 14.0f), juce::Justification::centredLeft);
 
-    dm12ui::drawBacklitButton(g, compactOctDownRect(), dm12ui::LedColor::White,
-                              processor_.getOctaveShift() < 0, false, false, "OCT-");
-    dm12ui::drawBacklitButton(g, compactOctUpRect(), dm12ui::LedColor::White,
-                              processor_.getOctaveShift() > 0, false, false, "OCT+");
+    auto drawCompactSwitch = [&](BtnAction act, juce::Rectangle<float> r, dm12ui::LedColor col,
+                                 bool lit, const juce::String &txt) {
+        int idx = -1;
+        for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
+            if (buttons_[static_cast<size_t>(i)].action == act) {
+                idx = i;
+                break;
+            }
+        }
+        dm12ui::drawBacklitButton(g, r, col, lit, pressedButton_ == idx, hoveredButton_ == idx, txt);
+    };
+
+    drawCompactSwitch(BtnAction::OctDown, compactOctDownRect(), dm12ui::LedColor::White,
+                      processor_.getOctaveShift() < 0, "OCT-");
+    drawCompactSwitch(BtnAction::OctUp, compactOctUpRect(), dm12ui::LedColor::White,
+                      processor_.getOctaveShift() > 0, "OCT+");
 
     const float pitchVis = (dragTarget_ == DragTarget::PitchWheel) ? uiPitchWheelPos_ : telem.pitchWheel;
     const float modVis = (dragTarget_ == DragTarget::ModWheel) ? uiModWheelPos_ : telem.modWheel;
@@ -1564,12 +1619,12 @@ void OpenAmDm12Editor::drawCompactPerformanceStrip(juce::Graphics &g, const dm12
 
     const int uniModel = processor_.getAnalogUnisonModel();
     const auto anlgColor = (uniModel == 2) ? dm12ui::LedColor::Amber : dm12ui::LedColor::Cyan;
-    dm12ui::drawBacklitButton(g, compactUniOnRect(), dm12ui::LedColor::Cyan,
-                              processor_.isUnisonActive(), false, false, "ON");
-    dm12ui::drawBacklitButton(g, compactUniPolyRect(), dm12ui::LedColor::Cyan,
-                              processor_.isUnisonPoly(), false, false, "POLY");
-    dm12ui::drawBacklitButton(g, compactUniAnalogRect(), anlgColor,
-                              uniModel > 0, false, false, uniModel == 2 ? "FULL" : "ANALOG");
+    drawCompactSwitch(BtnAction::UnisonOn, compactUniOnRect(), dm12ui::LedColor::Cyan,
+                      processor_.isUnisonActive(), "ON");
+    drawCompactSwitch(BtnAction::UnisonPoly, compactUniPolyRect(), dm12ui::LedColor::Cyan,
+                      processor_.isUnisonPoly(), "POLY");
+    drawCompactSwitch(BtnAction::UnisonAnalog, compactUniAnalogRect(), anlgColor,
+                      uniModel > 0, uniModel == 2 ? "FULL" : "ANALOG");
 
     const float voicesNorm = static_cast<float>(processor_.getUnisonVoices() - 2) / 22.0f;
     const float detuneNorm = static_cast<float>(processor_.getRawParam(dm12::P_UNISON_DETUNE)) / 255.0f;
@@ -1582,6 +1637,18 @@ void OpenAmDm12Editor::drawCompactPerformanceStrip(juce::Graphics &g, const dm12
     g.drawText("VOX",  juce::Rectangle<float>(990.0f, 300.0f, 26.0f, 14.0f), juce::Justification::centredLeft);
     g.drawText("DET",  juce::Rectangle<float>(1062.0f, 300.0f, 26.0f, 14.0f), juce::Justification::centredLeft);
     g.drawText("SPRD", juce::Rectangle<float>(1134.0f, 300.0f, 32.0f, 14.0f), juce::Justification::centredLeft);
+    if (ccBadgesEnabled_) {
+        const int volCc = processor_.midiCc().assignment(OpenAmDm12Processor::kMasterVolId);
+        const int porCc = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_PORTA_TIME));
+        const int voxCc = processor_.midiCc().assignment(OpenAmDm12Processor::kUnisonVoicesId);
+        const int detCc = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_UNISON_DETUNE));
+        const int sprCc = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_VCA_PAN_SPREAD));
+        if (volCc >= 0) dm12ui::drawCcBadge(g, {compactVolCenter().x - 14.0f, compactVolCenter().y - 16.0f, 30.0f, 13.0f}, volCc);
+        if (porCc >= 0) dm12ui::drawCcBadge(g, {compactPortaCenter().x - 14.0f, compactPortaCenter().y - 16.0f, 30.0f, 13.0f}, porCc);
+        if (voxCc >= 0) dm12ui::drawCcBadge(g, {compactUniVoicesCenter().x - 14.0f, compactUniVoicesCenter().y - 16.0f, 30.0f, 13.0f}, voxCc);
+        if (detCc >= 0) dm12ui::drawCcBadge(g, {compactUniDetuneCenter().x - 14.0f, compactUniDetuneCenter().y - 16.0f, 30.0f, 13.0f}, detCc);
+        if (sprCc >= 0) dm12ui::drawCcBadge(g, {compactUniSpreadCenter().x - 14.0f, compactUniSpreadCenter().y - 16.0f, 30.0f, 13.0f}, sprCc);
+    }
 }
 
 void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12::Telemetry &telem)
@@ -1626,7 +1693,7 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
 
     if (clip.intersects(juce::Rectangle<float>(1528.0f, 90.0f, 26.0f, 104.0f)))
         dm12ui::drawEnvCurveGlyphs(g, {1532.0f, 94.0f, 18.0f, 96.0f}, lcdState_.envCurvesMode);
-    if (clip.getX() < 260.0f)
+    if (clip.intersects(juce::Rectangle<float>(328.0f, 80.0f, 62.0f, 128.0f)))
         drawLfoWaveformMatrix(g);
     const auto lcdRect = lcdBezelLogicalRect();
     if (clip.intersects(lcdRect.expanded(6.0f)))
@@ -1826,7 +1893,7 @@ void OpenAmDm12Editor::timerCallback()
         settingsOverlay_->refreshLiveStatus();
     }
 
-    // Idle repaint gating: separate full panel edits from tiny OLED LFO animation!
+    // Idle repaint gating: zero repaints at idle; steady refresh only when voices, controls, or banners change.
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const bool bannerVis = lcdState_.transientBanner.isNotEmpty() && nowSec < lcdState_.bannerExpireTime;
 
@@ -1836,8 +1903,7 @@ void OpenAmDm12Editor::timerCallback()
                         || (std::abs(telem.modWheel - lastTelemModWheel_) > 0.003f)
                         || (std::abs(telem.pitchWheel - lastTelemPitchWheel_) > 0.003f)
                         || (bannerVis != lastBannerVisible_)
-                        || (!reducedMotion_ && telem.activeVoiceCount > 0);
-    const bool lfoPhaseMoved = !reducedMotion_ && std::abs(telem.lfo1Phase - lastLfo1Phase_) > 0.025f;
+                        || (!reducedMotion_ && (telem.activeVoiceCount > 0 || telem.scopeActive));
 
     if (fullDirty) {
         lastUiChangeCounter_ = uiGen;
@@ -1853,10 +1919,6 @@ void OpenAmDm12Editor::timerCallback()
         if (macroStrip_ != nullptr && macroStripVisible_) {
             macroStrip_->repaint();
         }
-    } else if (lfoPhaseMoved) {
-        lastLfo1Phase_ = telem.lfo1Phase;
-        if (lcdState_.page == dm12ui::LcdPage::Prog)
-            panelCanvas_->repaint(lcdBezelLogicalRect().expanded(4.0f).getSmallestIntegerContainer());
     }
 }
 
@@ -1869,8 +1931,11 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
     auto setParamInfo = [&](int offset, const juce::String &help) {
         const auto &m = dm12::paramMeta(offset);
         const auto pid = OpenAmDm12Processor::paramIdForOffset(offset);
+        const juce::String valTxt = (offset == dm12::P_POLY_MODE && processor_.isUnisonActive())
+            ? ((processor_.isUnisonPoly() ? "UNISON-" : "MONO-") + juce::String(processor_.getActiveUnisonVoiceCount()))
+            : juce::String(dm12::formatParamValue(offset, processor_.getRawParam(offset)));
         hoverBar_.setInfo(juce::String(m.name),
-                          dm12::formatParamValue(offset, processor_.getRawParam(offset)),
+                          valTxt,
                           processor_.midiCc().assignment(pid),
                           processor_.midiCc().isLocked(pid),
                           processor_.midiCc().isLearning(pid),
@@ -2028,11 +2093,7 @@ void OpenAmDm12Editor::panelMouseMove(const juce::MouseEvent &e)
         }
     }
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
-        const auto &b = buttons_[static_cast<size_t>(i)];
-        if (!keyboardVisible_ && isLowerDeckButton(b.action)) {
-            continue;
-        }
-        if (b.rect.expanded(2.0f).contains(p)) {
+        if (activeButtonRect(buttons_[static_cast<size_t>(i)]).expanded(2.0f).contains(p)) {
             hoveredButton_ = i;
             break;
         }
@@ -2083,12 +2144,9 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
             }
         }
         // 1b. Hardware Buttons (TapHold right-click without Alt toggles Hold per Phase 1.3; Alt-click opens menu)
-        bool hitUniAnalogMenu = (!keyboardVisible_ && compactUniAnalogRect().contains(p));
+        bool hitUniAnalogMenu = false;
         for (const auto &b : buttons_) {
-            if (!keyboardVisible_ && isLowerDeckButton(b.action)) {
-                continue;
-            }
-            if (b.rect.expanded(2.0f).contains(p)) {
+            if (activeButtonRect(b).expanded(2.0f).contains(p)) {
                 if (b.action == BtnAction::TapHold && isPopup && !isAlt) {
                     const uint8_t next = processor_.getRawParam(dm12::P_ARP_HOLD) ? 0 : 1;
                     processor_.setRawParamFromUi(dm12::P_ARP_HOLD, next);
@@ -2170,16 +2228,6 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
                 ed.panelCanvas_->repaint();
             });
             return;
-        }
-        if (!keyboardVisible_) {
-            if (compactUniOnRect().contains(p)) {
-                showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE), e.getScreenPosition());
-                return;
-            }
-            if (compactUniPolyRect().contains(p)) {
-                showParamContextMenu(OpenAmDm12Processor::kUnisonPolyId, e.getScreenPosition());
-                return;
-            }
         }
         // 1c. LFO 1/2 Waveform LED matrix
         if (p.x >= 330.0f && p.x <= 388.0f && p.y >= 84.0f && p.y <= 204.0f) {
@@ -2273,13 +2321,10 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
         }
     }
 
-    // 5. Hardware Backlit Buttons
+    // 5. Hardware Backlit Buttons (including Compact Rack switches via activeButtonRect)
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
         const auto &b = buttons_[static_cast<size_t>(i)];
-        if (!keyboardVisible_ && isLowerDeckButton(b.action)) {
-            continue;
-        }
-        if (b.rect.expanded(2.0f).contains(p)) {
+        if (activeButtonRect(b).expanded(2.0f).contains(p)) {
             pressedButton_ = i;
             if (b.action == BtnAction::TapHold) {
                 tapHoldDownTimeMs_ = juce::Time::getMillisecondCounterHiRes();
@@ -2294,30 +2339,6 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
                 return;
             }
             handleButtonClick(b.action);
-            return;
-        }
-    }
-
-    // 5b. Compact Rack Mode octave & unison buttons
-    if (!keyboardVisible_) {
-        if (compactOctDownRect().contains(p)) {
-            handleButtonClick(BtnAction::OctDown);
-            return;
-        }
-        if (compactOctUpRect().contains(p)) {
-            handleButtonClick(BtnAction::OctUp);
-            return;
-        }
-        if (compactUniOnRect().contains(p)) {
-            handleButtonClick(BtnAction::UnisonOn);
-            return;
-        }
-        if (compactUniPolyRect().contains(p)) {
-            handleButtonClick(BtnAction::UnisonPoly);
-            return;
-        }
-        if (compactUniAnalogRect().contains(p)) {
-            handleButtonClick(BtnAction::UnisonAnalog);
             return;
         }
     }
@@ -2474,6 +2495,7 @@ void OpenAmDm12Editor::panelMouseDrag(const juce::MouseEvent &e)
         }
         case DragTarget::VolKnob:
             processor_.setMasterVolDuringGesture(std::clamp(dragStartVal_ + (dy / 130.0f) * fineScale, 0.0f, 1.0f));
+            lcdState_.showBanner("MASTER VOL: " + juce::String(masterNormToDb(processor_.getMasterVolume()), 1) + " dB");
             updateHoverInfoAt(p);
             panelCanvas_->repaint();
             break;
@@ -2612,8 +2634,11 @@ void OpenAmDm12Editor::panelMouseDoubleClick(const juce::MouseEvent &e)
                     : static_cast<uint8_t>(m.defaultVal);
                 processor_.setRawParamFromUi(off, defByte);
                 panelCanvas_->repaint();
-            } else if (f.specialKind == 1 && dm12ui::isGlobalTransposeSelected(lcdState_)) {
+            } else if (f.specialKind == 1 && dm12ui::selectedLcdCustomAction(lcdState_) == 7) {
                 processor_.setGlobalTranspose(0);
+                panelCanvas_->repaint();
+            } else if (f.specialKind == 1 && dm12ui::selectedLcdCustomAction(lcdState_) == 17) {
+                processor_.setUnisonVoicesFromUi(4);
                 panelCanvas_->repaint();
             }
             return;
@@ -2624,6 +2649,7 @@ void OpenAmDm12Editor::panelMouseDoubleClick(const juce::MouseEvent &e)
     const float kRad = keyboardVisible_ ? perfKnobRadius_ : kCompactKnobRadius;
     if (p.getDistanceFrom(volC) <= kRad + 5.0f) {
         processor_.setMasterVolumeFromUi(0.85f);
+        lcdState_.showBanner("MASTER VOL: " + juce::String(masterNormToDb(0.85f), 1) + " dB");
         panelCanvas_->repaint();
         return;
     }
@@ -2689,6 +2715,8 @@ void OpenAmDm12Editor::panelMouseWheelMove(const juce::MouseEvent &e, const juce
     const float kRad = keyboardVisible_ ? perfKnobRadius_ : kCompactKnobRadius;
     if (p.getDistanceFrom(volC) <= kRad + 5.0f) {
         processor_.setMasterVolumeFromUi(processor_.getMasterVolume() + dir * step);
+        lcdState_.showBanner("MASTER VOL: " + juce::String(masterNormToDb(processor_.getMasterVolume()), 1) + " dB");
+        updateHoverInfoAt(p);
         panelCanvas_->repaint();
         return;
     }
@@ -3047,11 +3075,31 @@ bool OpenAmDm12Editor::verifyLayoutInvariants(juce::String &reportOut) const
     if (keyboardVisible_) {
         boxes.push_back({"VolKnob", {volKnobCenter_.x - perfKnobRadius_, volKnobCenter_.y - perfKnobRadius_, perfKnobRadius_ * 2.0f, perfKnobRadius_ * 2.0f}});
         boxes.push_back({"PortaKnob", {portaKnobCenter_.x - perfKnobRadius_, portaKnobCenter_.y - perfKnobRadius_, perfKnobRadius_ * 2.0f, perfKnobRadius_ * 2.0f}});
+        boxes.push_back({"VolLabel", {volKnobCenter_.x - 24.0f, volKnobCenter_.y + perfKnobRadius_ + 8.0f, 48.0f, 11.0f}});
+        boxes.push_back({"PortaLabel", {portaKnobCenter_.x - 29.0f, portaKnobCenter_.y + perfKnobRadius_ + 8.0f, 58.0f, 11.0f}});
+        boxes.push_back({"UnisonHeader", {120.0f, 351.0f, 36.0f, 12.0f}});
         boxes.push_back({"UniVoicesKnob", {uniVoicesCenter_.x - uniKnobRadius_, uniVoicesCenter_.y - uniKnobRadius_, uniKnobRadius_ * 2.0f, uniKnobRadius_ * 2.0f}});
         boxes.push_back({"UniDetuneKnob", {uniDetuneCenter_.x - uniKnobRadius_, uniDetuneCenter_.y - uniKnobRadius_, uniKnobRadius_ * 2.0f, uniKnobRadius_ * 2.0f}});
         boxes.push_back({"UniSpreadKnob", {uniSpreadCenter_.x - uniKnobRadius_, uniSpreadCenter_.y - uniKnobRadius_, uniKnobRadius_ * 2.0f, uniKnobRadius_ * 2.0f}});
+        boxes.push_back({"UniVoicesLabel", {uniVoicesCenter_.x - 22.0f, uniVoicesCenter_.y + uniKnobRadius_ + 8.5f, 44.0f, 11.0f}});
+        boxes.push_back({"UniDetuneLabel", {uniDetuneCenter_.x - 22.0f, uniDetuneCenter_.y + uniKnobRadius_ + 8.5f, 44.0f, 11.0f}});
+        boxes.push_back({"UniSpreadLabel", {uniSpreadCenter_.x - 22.0f, uniSpreadCenter_.y + uniKnobRadius_ + 8.5f, 44.0f, 11.0f}});
+        boxes.push_back({"WheelDivider", {50.0f, 463.5f, 176.0f, 1.5f}});
+        boxes.push_back({"PitchPlusLabel", {76.0f, 467.0f, 16.0f, 11.0f}});
+        boxes.push_back({"ModMaxLabel", {186.0f, 467.0f, 24.0f, 11.0f}});
         boxes.push_back({"PitchWheel", pitchWheelLogicalRect()});
         boxes.push_back({"ModWheel", modWheelLogicalRect()});
+        boxes.push_back({"PitchLabel", {82.0f, 590.0f, 48.0f, 12.0f}});
+        boxes.push_back({"ModLabel", {146.0f, 590.0f, 48.0f, 12.0f}});
+        for (const auto &b : buttons_) {
+            if (!isLowerDeckButton(b.action)) continue;
+            if (b.labelTop.isNotEmpty()) {
+                boxes.push_back({"BtnTopLbl:" + b.labelTop, {b.rect.getCentreX() - 20.0f, b.rect.getY() - 12.0f, 40.0f, 10.5f}});
+            }
+            if (b.labelBot.isNotEmpty()) {
+                boxes.push_back({"BtnBotLbl:" + b.labelBot, {b.rect.getCentreX() - 18.0f, b.rect.getBottom() + 2.5f, 36.0f, 10.5f}});
+            }
+        }
     } else {
         const auto vc = compactVolCenter();
         const auto pc = compactPortaCenter();
@@ -3059,17 +3107,23 @@ bool OpenAmDm12Editor::verifyLayoutInvariants(juce::String &reportOut) const
         const auto udc = compactUniDetuneCenter();
         const auto usc = compactUniSpreadCenter();
         boxes.push_back({"CompactVol", {vc.x - kCompactKnobRadius, vc.y - kCompactKnobRadius, kCompactKnobRadius * 2.0f, kCompactKnobRadius * 2.0f}});
+        boxes.push_back({"CompactVolLbl", {88.0f, 300.0f, 24.0f, 14.0f}});
         boxes.push_back({"CompactPorta", {pc.x - kCompactKnobRadius, pc.y - kCompactKnobRadius, kCompactKnobRadius * 2.0f, kCompactKnobRadius * 2.0f}});
+        boxes.push_back({"CompactPortaLbl", {158.0f, 300.0f, 34.0f, 14.0f}});
         boxes.push_back({"CompactOctDown", compactOctDownRect()});
         boxes.push_back({"CompactOctUp", compactOctUpRect()});
         boxes.push_back({"CompactPitch", compactPitchRect()});
         boxes.push_back({"CompactMod", compactModRect()});
+        boxes.push_back({"CompactUniHdr", {750.0f, 299.0f, 46.0f, 16.0f}});
         boxes.push_back({"CompactUniOn", compactUniOnRect()});
         boxes.push_back({"CompactUniPoly", compactUniPolyRect()});
         boxes.push_back({"CompactUniAnalog", compactUniAnalogRect()});
         boxes.push_back({"CompactUniVoices", {uvc.x - kCompactUniKnobRadius, uvc.y - kCompactUniKnobRadius, kCompactUniKnobRadius * 2.0f, kCompactUniKnobRadius * 2.0f}});
+        boxes.push_back({"CompactUniVoxLbl", {990.0f, 300.0f, 24.0f, 14.0f}});
         boxes.push_back({"CompactUniDetune", {udc.x - kCompactUniKnobRadius, udc.y - kCompactUniKnobRadius, kCompactUniKnobRadius * 2.0f, kCompactUniKnobRadius * 2.0f}});
+        boxes.push_back({"CompactUniDetLbl", {1062.0f, 300.0f, 24.0f, 14.0f}});
         boxes.push_back({"CompactUniSpread", {usc.x - kCompactUniKnobRadius, usc.y - kCompactUniKnobRadius, kCompactUniKnobRadius * 2.0f, kCompactUniKnobRadius * 2.0f}});
+        boxes.push_back({"CompactUniSprdLbl", {1134.0f, 300.0f, 32.0f, 14.0f}});
     }
 
     for (size_t i = 0; i < boxes.size(); ++i) {

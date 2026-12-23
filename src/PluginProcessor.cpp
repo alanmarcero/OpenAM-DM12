@@ -2146,8 +2146,15 @@ void OpenAmDm12Processor::stepProgram(int delta)
     const int b = getCurrentBankIndex();
     const int sz = getBankSize(b);
     if (sz <= 0) return;
+    const int step = (delta >= 0) ? 1 : -1;
     int next = (getCurrentSlotIndex() + delta) % sz;
     if (next < 0) next += sz;
+    for (int tries = 0; tries < sz; ++tries) {
+        if (!getBankProgram(b, next).name().empty()) {
+            break;
+        }
+        next = (next + step + sz) % sz;
+    }
     selectBankAndSlot(b, next);
 }
 
@@ -3031,6 +3038,7 @@ juce::File OpenAmDm12Processor::renderPreviewWavFile() const
     }
     const auto prog = getCurrentProgramCopy();
     offline.loadProgram(prog);
+    offline.setUnisonVoicesOverride(unisonVoicesOverride_.load(std::memory_order_relaxed));
 
     suite::SafetyLimiter lim;
     lim.prepare(sr);
@@ -3143,16 +3151,33 @@ void OpenAmDm12Processor::uiTapTempo()
 void OpenAmDm12Processor::triggerAutoAudition(bool start)
 {
     if (autoAuditionActive_) {
-        uiNoteOff(autoAuditionNote_);
-        uiNoteOff(autoAuditionNote_ + 4);
-        uiNoteOff(autoAuditionNote_ + 7);
+        for (int i = 0; i < autoAuditionCount_; ++i) {
+            uiNoteOff(autoAuditionNotes_[static_cast<size_t>(i)]);
+        }
+        autoAuditionCount_ = 0;
         autoAuditionActive_ = false;
     }
     if (start) {
-        autoAuditionNote_ = 60;
-        uiNoteOn(autoAuditionNote_, 0.80f);
-        uiNoteOn(autoAuditionNote_ + 4, 0.75f);
-        uiNoteOn(autoAuditionNote_ + 7, 0.75f);
+        const auto prog = getCurrentProgramCopy();
+        const uint8_t polyMode = prog.get(dm12::P_POLY_MODE);
+        const bool isMono = (polyMode >= dm12::POLY_MONO && polyMode <= dm12::POLY_MONO6)
+                         || (polyMode == dm12::POLY_UNI12);
+        const bool isBass = (prog.category() == 1);
+        if (isBass) {
+            autoAuditionNotes_[0] = 48;
+            autoAuditionCount_ = 1;
+            uiNoteOn(48, 0.85f);
+        } else if (isMono) {
+            autoAuditionNotes_[0] = 60;
+            autoAuditionCount_ = 1;
+            uiNoteOn(60, 0.82f);
+        } else {
+            autoAuditionNotes_ = {{60, 64, 67}};
+            autoAuditionCount_ = 3;
+            uiNoteOn(60, 0.80f);
+            uiNoteOn(64, 0.75f);
+            uiNoteOn(67, 0.75f);
+        }
         autoAuditionActive_ = true;
     }
 }

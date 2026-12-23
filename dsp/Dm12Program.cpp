@@ -226,7 +226,7 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     }
 
     // VCA & Poly
-    reg(P_VCA_LEVEL,      "vca_level",      "VCA LEVEL",      "VCA",  0, 255, 192, false, true);
+    reg(P_VCA_LEVEL,      "vca_level",      "VCA LEVEL",      "VCA",  0, 255, 170, false, true);
     reg(P_VCA_ENV_DEPTH,  "vca_env_dep",    "VCA ENV DEP",    "VCA",  0, 255, 255);
     reg(P_VCA_VEL_SENS,   "vca_vel",        "VCA VELOCITY",   "VCA",  0, 255, 64);
     reg(P_VCA_PAN_SPREAD, "vca_pan_spread", "PAN SPREAD",     "VCA",  0, 255, 148, false, true);
@@ -538,7 +538,7 @@ std::string formatParamValue(int offset, uint8_t rawValue)
             return buf;
         }
         case P_VCA_LEVEL: {
-            const float db = (static_cast<float>(rawValue) / 255.0f) * 24.0f - 18.0f;
+            const float db = (static_cast<float>(rawValue) / 255.0f) * 18.0f - 12.0f;
             std::snprintf(buf, sizeof(buf), "%+.1f dB", db);
             return buf;
         }
@@ -671,7 +671,7 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         return true;
     }
     if (offset == P_VCA_LEVEL && low.find("db") != std::string::npos) {
-        const double raw = ((parsed + 18.0) / 24.0) * 255.0;
+        const double raw = ((parsed + 12.0) / 18.0) * 255.0;
         outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
         return true;
     }

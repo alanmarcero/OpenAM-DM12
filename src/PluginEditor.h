@@ -48,16 +48,16 @@ public:
     bool verifyLayoutInvariants(juce::String &reportOut) const;
 
     static juce::Rectangle<float> lcdBezelLogicalRect() noexcept { return {730.0f, 64.0f, 160.0f, 128.0f}; }
-    static juce::Rectangle<float> pitchWheelLogicalRect() noexcept { return {92.0f, 474.0f, 28.0f, 110.0f}; }
-    static juce::Rectangle<float> modWheelLogicalRect() noexcept { return {156.0f, 474.0f, 28.0f, 110.0f}; }
+    static juce::Rectangle<float> pitchWheelLogicalRect() noexcept { return {92.0f, 479.0f, 28.0f, 104.0f}; }
+    static juce::Rectangle<float> modWheelLogicalRect() noexcept { return {156.0f, 479.0f, 28.0f, 104.0f}; }
 
     // Compact Rack Mode performance strip logical coordinates (y = 288..326)
-    static juce::Point<float> compactVolCenter() noexcept { return {76.0f, 307.0f}; }
-    static juce::Point<float> compactPortaCenter() noexcept { return {154.0f, 307.0f}; }
-    static constexpr float kCompactKnobRadius = 12.0f;
+    static juce::Point<float> compactVolCenter() noexcept { return {68.0f, 307.0f}; }
+    static juce::Point<float> compactPortaCenter() noexcept { return {138.0f, 307.0f}; }
+    static constexpr float kCompactKnobRadius = 11.5f;
     static constexpr float kCompactUniKnobRadius = 11.0f;
-    static juce::Rectangle<float> compactOctDownRect() noexcept { return {204.0f, 298.0f, 38.0f, 18.0f}; }
-    static juce::Rectangle<float> compactOctUpRect() noexcept { return {248.0f, 298.0f, 38.0f, 18.0f}; }
+    static juce::Rectangle<float> compactOctDownRect() noexcept { return {202.0f, 298.0f, 38.0f, 18.0f}; }
+    static juce::Rectangle<float> compactOctUpRect() noexcept { return {246.0f, 298.0f, 38.0f, 18.0f}; }
     static juce::Rectangle<float> compactPitchRect() noexcept { return {312.0f, 295.0f, 198.0f, 24.0f}; }
     static juce::Rectangle<float> compactModRect() noexcept { return {526.0f, 295.0f, 198.0f, 24.0f}; }
     static juce::Rectangle<float> compactUniOnRect() noexcept { return {802.0f, 298.0f, 36.0f, 18.0f}; }
@@ -143,6 +143,7 @@ private:
 
     int resolveFaderParamOffset(const FaderControl &f) const noexcept;
     int paramOffsetForButton(BtnAction action) const noexcept;
+    juce::Rectangle<float> activeButtonRect(const ButtonControl &b) const noexcept;
     float getFaderNormValue(const FaderControl &f) const noexcept;
     void setFaderNormValue(const FaderControl &f, float norm01, bool duringGesture);
     bool isButtonLit(const ButtonControl &b) const noexcept;
@@ -197,13 +198,13 @@ private:
     juce::Point<float> rotaryCenter_{944.0f, 138.0f};
     float rotaryRadius_ = 22.0f;
     float rotaryAngle_ = -0.8f;
-    juce::Point<float> volKnobCenter_{109.0f, 316.0f};
-    juce::Point<float> portaKnobCenter_{169.0f, 316.0f};
-    float perfKnobRadius_ = 16.5f;
-    juce::Point<float> uniVoicesCenter_{76.0f, 424.0f};
-    juce::Point<float> uniDetuneCenter_{137.0f, 424.0f};
-    juce::Point<float> uniSpreadCenter_{198.0f, 424.0f};
-    float uniKnobRadius_ = 12.5f;
+    juce::Point<float> volKnobCenter_{105.0f, 311.0f};
+    juce::Point<float> portaKnobCenter_{171.0f, 311.0f};
+    float perfKnobRadius_ = 14.5f;
+    juce::Point<float> uniVoicesCenter_{74.0f, 424.0f};
+    juce::Point<float> uniDetuneCenter_{138.0f, 424.0f};
+    juce::Point<float> uniSpreadCenter_{202.0f, 424.0f};
+    float uniKnobRadius_ = 12.0f;
 
     // Interactive state
     DragTarget dragTarget_ = DragTarget::None;

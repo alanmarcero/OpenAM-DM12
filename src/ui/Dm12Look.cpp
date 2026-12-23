@@ -351,42 +351,42 @@ juce::Image buildChassisBackground(suite::UiTheme theme, bool compactMode)
 
         g.setFont(Fonts::instance().makeCond(9.5f));
         g.setColour(subLegendCol);
-        drawSubBracket(50.0f, 224.0f, 355.0f, "UNISON");
+        drawSubBracket(50.0f, 226.0f, 357.0f, "UNISON");
         g.setColour(dividerCol);
-        g.drawHorizontalLine(460, 50.0f, 224.0f);
+        g.drawHorizontalLine(464, 50.0f, 226.0f);
 
         juce::Path pitchWedge;
-        pitchWedge.startNewSubPath(82.0f, 478.0f);
-        pitchWedge.lineTo(86.0f, 478.0f);
-        pitchWedge.lineTo(84.5f, 529.0f);
-        pitchWedge.lineTo(86.0f, 580.0f);
-        pitchWedge.lineTo(82.0f, 580.0f);
-        pitchWedge.lineTo(83.5f, 529.0f);
+        pitchWedge.startNewSubPath(82.0f, 483.0f);
+        pitchWedge.lineTo(86.0f, 483.0f);
+        pitchWedge.lineTo(84.5f, 531.0f);
+        pitchWedge.lineTo(86.0f, 579.0f);
+        pitchWedge.lineTo(82.0f, 579.0f);
+        pitchWedge.lineTo(83.5f, 531.0f);
         pitchWedge.closeSubPath();
         g.setColour(subLegendCol);
         g.fillPath(pitchWedge);
 
         g.setFont(Fonts::instance().makeCond(9.5f));
         g.setColour(legendCol);
-        g.drawText("+", juce::Rectangle<float>(76.0f, 462.0f, 16.0f, 12.0f), juce::Justification::centred);
-        g.drawText("-", juce::Rectangle<float>(74.0f, 576.0f, 14.0f, 12.0f), juce::Justification::centred);
+        g.drawText("+", juce::Rectangle<float>(76.0f, 467.0f, 16.0f, 11.0f), juce::Justification::centred);
+        g.drawText("-", juce::Rectangle<float>(74.0f, 578.0f, 14.0f, 11.0f), juce::Justification::centred);
 
         juce::Path modWedge;
-        modWedge.startNewSubPath(192.0f, 478.0f);
-        modWedge.lineTo(197.0f, 478.0f);
-        modWedge.lineTo(195.2f, 580.0f);
-        modWedge.lineTo(193.8f, 580.0f);
+        modWedge.startNewSubPath(192.0f, 483.0f);
+        modWedge.lineTo(197.0f, 483.0f);
+        modWedge.lineTo(195.2f, 579.0f);
+        modWedge.lineTo(193.8f, 579.0f);
         modWedge.closeSubPath();
         g.setColour(subLegendCol);
         g.fillPath(modWedge);
 
         g.setFont(Fonts::instance().makeCond(8.5f));
-        g.drawText("MAX", juce::Rectangle<float>(186.0f, 462.0f, 24.0f, 12.0f), juce::Justification::centred);
-        g.drawText("MIN", juce::Rectangle<float>(186.0f, 576.0f, 24.0f, 12.0f), juce::Justification::centred);
+        g.drawText("MAX", juce::Rectangle<float>(186.0f, 467.0f, 24.0f, 11.0f), juce::Justification::centred);
+        g.drawText("MIN", juce::Rectangle<float>(186.0f, 578.0f, 24.0f, 11.0f), juce::Justification::centred);
 
         g.setFont(Fonts::instance().makeCond(10.0f));
-        g.drawText("PITCH", juce::Rectangle<float>(82.0f, 589.0f, 48.0f, 13.0f), juce::Justification::centred);
-        g.drawText("MOD",   juce::Rectangle<float>(146.0f, 589.0f, 48.0f, 13.0f), juce::Justification::centred);
+        g.drawText("PITCH", juce::Rectangle<float>(82.0f, 590.0f, 48.0f, 12.0f), juce::Justification::centred);
+        g.drawText("MOD",   juce::Rectangle<float>(146.0f, 590.0f, 48.0f, 12.0f), juce::Justification::centred);
     }
 
     {
@@ -732,10 +732,10 @@ void drawPerformanceKnob(juce::Graphics &g, juce::Point<float> center, float rad
 
     // Label below knob
     if (label.isNotEmpty()) {
-        g.setFont(Fonts::instance().makeCond(radius < 15.0f ? 8.6f : 9.2f));
-        g.setColour(juce::Colour(0xFFCDD4DC).withAlpha(0.88f));
-        const float labelTop = center.y + radius + (radius < 15.0f ? 9.5f : 10.5f);
-        g.drawText(label, juce::Rectangle<float>(center.x - 30.0f, labelTop, 60.0f, 12.0f),
+        g.setFont(Fonts::instance().makeCond(radius < 15.0f ? 8.5f : 9.0f));
+        g.setColour(juce::Colour(0xFFCDD4DC).withAlpha(0.90f));
+        const float labelTop = center.y + radius + (radius < 13.0f ? 8.5f : 8.0f);
+        g.drawText(label, juce::Rectangle<float>(center.x - 30.0f, labelTop, 60.0f, 11.0f),
                    juce::Justification::centred);
     }
 }
@@ -1020,6 +1020,16 @@ void drawKeybed(juce::Graphics &g, const std::array<bool, 128> &pressedKeys, int
         // Crisp hairline key separation
         g.setColour(juce::Colour(0xFF1A1D21).withAlpha(0.75f));
         g.drawRoundedRectangle(r, 2.2f, 0.8f);
+
+        // Subtle octave reference markers on C2..C6 (matching OpenAM-01 usability)
+        if ((k.midiNote % 12) == 0) {
+            const int octNum = (k.midiNote / 12) - 1;
+            g.setFont(Fonts::instance().makeCond(9.0f));
+            g.setColour(juce::Colour(0xFF4C5562).withAlpha(down ? 0.82f : 0.56f));
+            g.drawText("C" + juce::String(octNum),
+                       juce::Rectangle<float>(r.getX(), r.getBottom() - lipH - 17.0f, r.getWidth(), 12.0f),
+                       juce::Justification::centred);
+        }
     }
 
     // Soft cast shadow from upper panel overhang across the top of all white keys
