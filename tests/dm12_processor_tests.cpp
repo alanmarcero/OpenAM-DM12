@@ -698,6 +698,16 @@ void testUnisonAndBankStepping(const juce::File &tmpDir)
 
     play(*proc, {{0, off(60)}}, 64, 4800);
     checkSilent(*proc, 64, "Mono-Unison 10 voices release");
+
+    // 4. Direct DAW host automation of unison_poly must switch DSP engine between Mono Unison and Poly Unison
+    if (auto *uniPolyParam = proc->apvts().getParameter(OpenAmDm12Processor::kUnisonPolyId)) {
+        uniPolyParam->setValueNotifyingHost(1.0f); // Automate Mono Unison -> Poly Unison (10 voices/note)
+        play(*proc, {{0, on(60)}, {0, on(64)}}, 64, 512);
+        check(proc->isUnisonPoly() && proc->getTelemetrySnapshot().activeVoiceCount == 20,
+              "Host automation of unison_poly=1 must trigger 2x10=20 Poly Unison voices (got "
+              + juce::String(proc->getTelemetrySnapshot().activeVoiceCount) + ")");
+        play(*proc, {{0, off(60)}, {0, off(64)}}, 64, 4800);
+    }
 }
 
 int main()
