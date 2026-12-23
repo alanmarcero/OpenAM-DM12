@@ -12,12 +12,16 @@
 
 const juce::String OpenAmDm12Processor::kMasterVolId = "master_volume";
 const juce::String OpenAmDm12Processor::kOctaveShiftId = "octave_shift";
+const juce::String OpenAmDm12Processor::kUnisonVoicesId = "unison_voices";
+const juce::String OpenAmDm12Processor::kUnisonPolyId = "unison_poly";
 
 namespace {
 
 constexpr int64_t kMaxSyxFileBytes = 16LL * 1024LL * 1024LL;
 constexpr int kSpecialMasterVol = -10;
 constexpr int kSpecialOctaveShift = -11;
+constexpr int kSpecialUnisonVoices = -12;
+constexpr int kSpecialUnisonPoly = -13;
 constexpr int kSpecialMacroBase = -20; // -20 .. -27 for Macro 1..8
 
 juce::String lockNameForFile(const juce::File &f)
@@ -190,6 +194,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmDm12Processor::createP
     auto grpPoly = std::make_unique<juce::AudioProcessorParameterGroup>("grp_poly", "POLY", "|");
     for (int i = dm12::P_PORTA_TIME; i <= dm12::P_PBEND_DOWN; ++i) grpPoly->addChild(makeSynthParam(i));
     for (int i = dm12::P_VOICE_PRIORITY; i <= dm12::P_OSC_KEY_RESET; ++i) grpPoly->addChild(makeSynthParam(i));
+    grpPoly->addChild(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{kUnisonVoicesId, 1},
+        "UNISON VOICES",
+        2, 24, 4,
+        juce::AudioParameterIntAttributes()
+            .withStringFromValueFunction([](int v, int) {
+                return juce::String(std::clamp(v, 2, 24)) + " Voices";
+            })));
+    grpPoly->addChild(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{kUnisonPolyId, 1},
+        "UNISON MODE",
+        0, 1, 1,
+        juce::AudioParameterIntAttributes()
+            .withStringFromValueFunction([](int v, int) {
+                return v != 0 ? juce::String("POLY") : juce::String("MONO");
+            })
+            .withValueFromStringFunction([](const juce::String &t) {
+                return t.trim().equalsIgnoreCase("MONO") || t.trim() == "0" ? 0 : 1;
+            })));
 
     auto grpMod = std::make_unique<juce::AudioProcessorParameterGroup>("grp_mod", "MOD MATRIX", "|");
     for (int i = dm12::P_MOD1_SRC; i <= dm12::P_MOD8_DEP; ++i) grpMod->addChild(makeSynthParam(i));
@@ -291,6 +314,8 @@ OpenAmDm12Processor::OpenAmDm12Processor()
     }
     paramIdToOffset_.emplace(kMasterVolId, kSpecialMasterVol);
     paramIdToOffset_.emplace(kOctaveShiftId, kSpecialOctaveShift);
+    paramIdToOffset_.emplace(kUnisonVoicesId, kSpecialUnisonVoices);
+    paramIdToOffset_.emplace(kUnisonPolyId, kSpecialUnisonPoly);
     for (int m = 0; m < suite::ExtendedSettings::kNumMacros; ++m) {
         paramIdToOffset_.emplace(macroIdForIndex(m), kSpecialMacroBase - m);
     }
@@ -335,6 +360,8 @@ OpenAmDm12Processor::OpenAmDm12Processor()
     }
     apvts_.addParameterListener(kMasterVolId, this);
     apvts_.addParameterListener(kOctaveShiftId, this);
+    apvts_.addParameterListener(kUnisonVoicesId, this);
+    apvts_.addParameterListener(kUnisonPolyId, this);
     for (int m = 0; m < suite::ExtendedSettings::kNumMacros; ++m) {
         apvts_.addParameterListener(macroIdForIndex(m), this);
     }
@@ -368,6 +395,7 @@ OpenAmDm12Processor::~OpenAmDm12Processor()
     stopTimer();
     endParamGesture();
     endMasterVolGesture();
+    endUnisonVoicesGesture();
 
     for (int i = 0; i < dm12::RAW_PROGRAM_SIZE; ++i) {
         if (dm12::isSynthParam(i)) {
@@ -376,6 +404,8 @@ OpenAmDm12Processor::~OpenAmDm12Processor()
     }
     apvts_.removeParameterListener(kMasterVolId, this);
     apvts_.removeParameterListener(kOctaveShiftId, this);
+    apvts_.removeParameterListener(kUnisonVoicesId, this);
+    apvts_.removeParameterListener(kUnisonPolyId, this);
     for (int m = 0; m < suite::ExtendedSettings::kNumMacros; ++m) {
         apvts_.removeParameterListener(macroIdForIndex(m), this);
     }
@@ -438,6 +468,8 @@ void OpenAmDm12Processor::loadFactoryBank()
                                          BinaryData::Behringer_Synth_Wizards_syx, BinaryData::Behringer_Synth_Wizards_syxSize);
     Dm12Bank retroElectro = parseBundled("factory_behringer_retro_electro", "Behringer Retro Electro",
                                          BinaryData::Behringer_Retro_Electro_syx, BinaryData::Behringer_Retro_Electro_syxSize);
+    Dm12Bank aa1ClassicAnalog = parseBundled("factory_aa1_classic_analog", "AA1 DM12 Classic Analog",
+                                             BinaryData::AA1_DM12_Classic_Analog_syx, BinaryData::AA1_DM12_Classic_Analog_syxSize);
 
     std::lock_guard<std::mutex> lock(stateMutex_);
     banks_.clear();
@@ -450,6 +482,9 @@ void OpenAmDm12Processor::loadFactoryBank()
     }
     if (!retroElectro.programs.empty()) {
         banks_.push_back(std::move(retroElectro));
+    }
+    if (!aa1ClassicAnalog.programs.empty()) {
+        banks_.push_back(std::move(aa1ClassicAnalog));
     }
 }
 
@@ -794,6 +829,8 @@ void OpenAmDm12Processor::prepareToPlay(double sampleRate, int samplesPerBlock)
     const auto copy = getCurrentProgramCopy();
     audioBaseRaw_ = copy.raw;
     engine_.loadProgram(copy);
+    engine_.setAnalogUnison(rt.unisonModel, rt.unisonVintage, rt.unisonBody);
+    engine_.setUnisonVoicesOverride(unisonVoicesOverride_.load(std::memory_order_relaxed));
 }
 
 void OpenAmDm12Processor::releaseResources()
@@ -1020,11 +1057,12 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
         }
     }
 
-    // 6. Apply Master Volume, Octave, PitchBendHeld, Macros, and learned MIDI CC overrides
+    // 6. Apply Master Volume, Octave, PitchBendHeld, Unison Override, Macros, and learned MIDI CC overrides
     engine_.setMasterVolume(masterVolCache_.load(std::memory_order_relaxed));
     engine_.setOctaveShift(octaveShiftCache_.load(std::memory_order_relaxed));
     engine_.setPitchBendHeldOnly(pbHeldOnly_.load(std::memory_order_relaxed));
     engine_.setGlobalTranspose(globalTranspose_.load(std::memory_order_relaxed));
+    engine_.setUnisonVoicesOverride(unisonVoicesOverride_.load(std::memory_order_relaxed));
     applyAudioThreadMacros();
 
     // 7. Resolve Main + optional Aux 1/2 output buffers
@@ -1146,6 +1184,18 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
                         const int oct = std::clamp(static_cast<int>(std::lround(effVal)), -2, 2);
                         octaveShiftCache_.store(oct, std::memory_order_relaxed);
                         engine_.setOctaveShift(oct);
+                        return;
+                    }
+                    if (idCode == kSpecialUnisonVoices) {
+                        const int v = std::clamp(static_cast<int>(std::lround(effVal)), 2, 24);
+                        unisonVoicesCache_.store(v, std::memory_order_relaxed);
+                        unisonVoicesOverride_.store(v, std::memory_order_relaxed);
+                        engine_.setUnisonVoicesOverride(v);
+                        return;
+                    }
+                    if (idCode == kSpecialUnisonPoly) {
+                        const int p = std::clamp(static_cast<int>(std::lround(effVal)), 0, 1);
+                        unisonPolyCache_.store(p, std::memory_order_relaxed);
                         return;
                     }
                     if (idCode <= kSpecialMacroBase && idCode > kSpecialMacroBase - suite::ExtendedSettings::kNumMacros) {
@@ -1302,6 +1352,9 @@ void OpenAmDm12Processor::timerCallback()
                     currentProgram_.raw[static_cast<size_t>(syncEv.offset)] = syncEv.value;
                     updateModifiedFlagLocked();
                 }
+                if (syncEv.offset == dm12::P_POLY_MODE) {
+                    syncUnisonCachesFromPolyMode(syncEv.value);
+                }
                 if (dm12::isSynthParam(syncEv.offset)) {
                     const auto &m = dm12::paramMeta(syncEv.offset);
                     if (auto *p = apvts_.getParameter(m.id)) {
@@ -1367,6 +1420,21 @@ void OpenAmDm12Processor::parameterChanged(const juce::String &parameterID, floa
         uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (code == kSpecialUnisonVoices) {
+        const int v = std::clamp(static_cast<int>(std::lround(newValue)), 2, 24);
+        unisonVoicesCache_.store(v, std::memory_order_relaxed);
+        if (!suppressApvtsSync_.load(std::memory_order_relaxed)) {
+            unisonVoicesOverride_.store(v, std::memory_order_relaxed);
+        }
+        uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (code == kSpecialUnisonPoly) {
+        const int p = std::clamp(static_cast<int>(std::lround(newValue)), 0, 1);
+        unisonPolyCache_.store(p, std::memory_order_relaxed);
+        uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (code <= kSpecialMacroBase && code > kSpecialMacroBase - suite::ExtendedSettings::kNumMacros) {
         const int mi = kSpecialMacroBase - code;
         macroValues_[static_cast<size_t>(mi)].store(std::clamp(newValue, 0.0f, 1.0f), std::memory_order_relaxed);
@@ -1389,6 +1457,9 @@ void OpenAmDm12Processor::parameterChanged(const juce::String &parameterID, floa
         : static_cast<uint8_t>(iv);
 
     rawCache_[static_cast<size_t>(code)].store(rawByte, std::memory_order_relaxed);
+    if (code == dm12::P_POLY_MODE && !updatingPolyFromUnisonUi_.load(std::memory_order_relaxed)) {
+        syncUnisonCachesFromPolyMode(rawByte);
+    }
     apvtsPendingBytes_[static_cast<size_t>(code)].store(rawByte, std::memory_order_relaxed);
     apvtsDirtyBits_[static_cast<size_t>(code >> 6)].fetch_or(1ULL << (code & 63), std::memory_order_release);
     apvtsHasDirty_.store(true, std::memory_order_release);
@@ -1401,8 +1472,30 @@ void OpenAmDm12Processor::parameterChanged(const juce::String &parameterID, floa
     uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
 }
 
+void OpenAmDm12Processor::syncUnisonCachesFromPolyMode(uint8_t polyMode) noexcept
+{
+    unisonVoicesOverride_.store(0, std::memory_order_relaxed);
+    switch (polyMode) {
+        case dm12::POLY_UNI2:  unisonPolyCache_.store(1, std::memory_order_relaxed); unisonVoicesCache_.store(2, std::memory_order_relaxed); break;
+        case dm12::POLY_UNI3:  unisonPolyCache_.store(1, std::memory_order_relaxed); unisonVoicesCache_.store(3, std::memory_order_relaxed); break;
+        case dm12::POLY_UNI4:  unisonPolyCache_.store(1, std::memory_order_relaxed); unisonVoicesCache_.store(4, std::memory_order_relaxed); break;
+        case dm12::POLY_UNI6:  unisonPolyCache_.store(1, std::memory_order_relaxed); unisonVoicesCache_.store(6, std::memory_order_relaxed); break;
+        case dm12::POLY_UNI12: unisonPolyCache_.store(1, std::memory_order_relaxed); unisonVoicesCache_.store(12, std::memory_order_relaxed); break;
+        case dm12::POLY_MONO2: unisonPolyCache_.store(0, std::memory_order_relaxed); unisonVoicesCache_.store(2, std::memory_order_relaxed); break;
+        case dm12::POLY_MONO3: unisonPolyCache_.store(0, std::memory_order_relaxed); unisonVoicesCache_.store(3, std::memory_order_relaxed); break;
+        case dm12::POLY_MONO4: unisonPolyCache_.store(0, std::memory_order_relaxed); unisonVoicesCache_.store(4, std::memory_order_relaxed); break;
+        case dm12::POLY_MONO6: unisonPolyCache_.store(0, std::memory_order_relaxed); unisonVoicesCache_.store(6, std::memory_order_relaxed); break;
+        case dm12::POLY_MONO:  unisonPolyCache_.store(0, std::memory_order_relaxed); break;
+        default:
+            lastNonUniPolyMode_.store(polyMode, std::memory_order_relaxed);
+            unisonPolyCache_.store(1, std::memory_order_relaxed);
+            break;
+    }
+}
+
 void OpenAmDm12Processor::pushProgramToApvts(const dm12::Dm12Program &prog, bool notifyHost)
 {
+    syncUnisonCachesFromPolyMode(prog.get(dm12::P_POLY_MODE));
     suppressApvtsSync_.store(true, std::memory_order_relaxed);
     for (int i = 0; i < dm12::RAW_PROGRAM_SIZE; ++i) {
         if (!dm12::isSynthParam(i)) {
@@ -1420,6 +1513,12 @@ void OpenAmDm12Processor::pushProgramToApvts(const dm12::Dm12Program &prog, bool
                 p->setValue(norm);
             }
         }
+    }
+    if (auto *pv = apvts_.getParameter(kUnisonVoicesId)) {
+        pv->setValue(pv->convertTo0to1(static_cast<float>(unisonVoicesCache_.load(std::memory_order_relaxed))));
+    }
+    if (auto *pp = apvts_.getParameter(kUnisonPolyId)) {
+        pp->setValue(pp->convertTo0to1(static_cast<float>(unisonPolyCache_.load(std::memory_order_relaxed))));
     }
     suppressApvtsSync_.store(false, std::memory_order_relaxed);
 }
@@ -1604,6 +1703,191 @@ void OpenAmDm12Processor::setOctaveShiftFromUi(int octaves)
 int OpenAmDm12Processor::getOctaveShift() const noexcept
 {
     return octaveShiftCache_.load(std::memory_order_relaxed);
+}
+
+uint8_t OpenAmDm12Processor::polyModeForUnison(int voices, bool poly) noexcept
+{
+    const int v = std::clamp(voices, 2, 24);
+    if (poly) {
+        if (v <= 2) return dm12::POLY_UNI2;
+        if (v == 3) return dm12::POLY_UNI3;
+        if (v <= 5) return dm12::POLY_UNI4;
+        if (v <= 11) return dm12::POLY_UNI6;
+        return dm12::POLY_UNI12;
+    }
+    if (v <= 2) return dm12::POLY_MONO2;
+    if (v == 3) return dm12::POLY_MONO3;
+    if (v <= 5) return dm12::POLY_MONO4;
+    return dm12::POLY_MONO6;
+}
+
+bool OpenAmDm12Processor::isUnisonActive() const noexcept
+{
+    const uint8_t m = getRawParam(dm12::P_POLY_MODE);
+    return (m >= dm12::POLY_UNI2 && m <= dm12::POLY_UNI12)
+        || (m >= dm12::POLY_MONO2 && m <= dm12::POLY_MONO6);
+}
+
+bool OpenAmDm12Processor::isUnisonPoly() const noexcept
+{
+    return unisonPolyCache_.load(std::memory_order_relaxed) != 0;
+}
+
+int OpenAmDm12Processor::getUnisonVoices() const noexcept
+{
+    return std::clamp(unisonVoicesCache_.load(std::memory_order_relaxed), 2, 24);
+}
+
+int OpenAmDm12Processor::getActiveUnisonVoiceCount() const noexcept
+{
+    if (!isUnisonActive()) {
+        return 1;
+    }
+    const int ovr = unisonVoicesOverride_.load(std::memory_order_relaxed);
+    if (ovr >= 2) {
+        return std::clamp(ovr, 2, 24);
+    }
+    switch (getRawParam(dm12::P_POLY_MODE)) {
+        case dm12::POLY_UNI2:
+        case dm12::POLY_MONO2: return 2;
+        case dm12::POLY_UNI3:
+        case dm12::POLY_MONO3: return 3;
+        case dm12::POLY_UNI4:
+        case dm12::POLY_MONO4: return 4;
+        case dm12::POLY_UNI6:
+        case dm12::POLY_MONO6: return 6;
+        case dm12::POLY_UNI12: return 12;
+        default:               return 1;
+    }
+}
+
+int OpenAmDm12Processor::getAnalogUnisonModel() const noexcept
+{
+    return std::clamp(unisonModelCache_.load(std::memory_order_relaxed), 0, 2);
+}
+
+void OpenAmDm12Processor::setUnisonActiveFromUi(bool active)
+{
+    if (midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
+        return;
+    }
+    const int voices = getUnisonVoices();
+    const bool poly = isUnisonPoly();
+    updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
+    if (active) {
+        setRawParamFromUi(dm12::P_POLY_MODE, polyModeForUnison(voices, poly), false);
+        unisonVoicesOverride_.store(voices, std::memory_order_relaxed);
+    } else {
+        unisonVoicesOverride_.store(0, std::memory_order_relaxed);
+        const uint8_t targetMode = poly ? lastNonUniPolyMode_.load(std::memory_order_relaxed) : dm12::POLY_MONO;
+        setRawParamFromUi(dm12::P_POLY_MODE, targetMode, false);
+    }
+    updatingPolyFromUnisonUi_.store(false, std::memory_order_relaxed);
+    recordUndoSnapshot("unison_on");
+    uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void OpenAmDm12Processor::setUnisonPolyFromUi(bool poly)
+{
+    if (midiCc_.isLocked(kUnisonPolyId)) {
+        return;
+    }
+    if (auto *p = apvts_.getParameter(kUnisonPolyId)) {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost(p->convertTo0to1(poly ? 1.0f : 0.0f));
+        p->endChangeGesture();
+    }
+    if (!midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
+        const int voices = getUnisonVoices();
+        updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
+        if (isUnisonActive()) {
+            setRawParamFromUi(dm12::P_POLY_MODE, polyModeForUnison(voices, poly), false);
+            unisonVoicesOverride_.store(voices, std::memory_order_relaxed);
+        } else {
+            const uint8_t targetMode = poly ? lastNonUniPolyMode_.load(std::memory_order_relaxed) : dm12::POLY_MONO;
+            setRawParamFromUi(dm12::P_POLY_MODE, targetMode, false);
+        }
+        updatingPolyFromUnisonUi_.store(false, std::memory_order_relaxed);
+    }
+    recordUndoSnapshot("unison_poly");
+    uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void OpenAmDm12Processor::beginUnisonVoicesGesture()
+{
+    endUnisonVoicesGesture();
+    if (midiCc_.isLocked(kUnisonVoicesId)) {
+        return;
+    }
+    if (compareActive_.load(std::memory_order_relaxed)) {
+        setCompareActive(false);
+    }
+    if (auto *p = apvts_.getParameter(kUnisonVoicesId)) {
+        p->beginChangeGesture();
+        activeUnisonVoicesGesture_ = true;
+    }
+}
+
+void OpenAmDm12Processor::setUnisonVoicesDuringGesture(int voices)
+{
+    if (midiCc_.isLocked(kUnisonVoicesId)) {
+        return;
+    }
+    const int clamped = std::clamp(voices, 2, 24);
+    if (activeUnisonVoicesGesture_) {
+        if (auto *p = apvts_.getParameter(kUnisonVoicesId)) {
+            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(clamped)));
+            return;
+        }
+    }
+    setUnisonVoicesFromUi(clamped);
+}
+
+void OpenAmDm12Processor::endUnisonVoicesGesture()
+{
+    if (activeUnisonVoicesGesture_) {
+        if (auto *p = apvts_.getParameter(kUnisonVoicesId)) {
+            p->endChangeGesture();
+        }
+        activeUnisonVoicesGesture_ = false;
+        if (isUnisonActive() && !midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
+            const int v = getUnisonVoices();
+            updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
+            setRawParamFromUi(dm12::P_POLY_MODE, polyModeForUnison(v, isUnisonPoly()), false);
+            unisonVoicesOverride_.store(v, std::memory_order_relaxed);
+            updatingPolyFromUnisonUi_.store(false, std::memory_order_relaxed);
+        }
+        recordUndoSnapshot(kUnisonVoicesId);
+    }
+}
+
+void OpenAmDm12Processor::setUnisonVoicesFromUi(int voices)
+{
+    if (midiCc_.isLocked(kUnisonVoicesId)) {
+        return;
+    }
+    const int clamped = std::clamp(voices, 2, 24);
+    if (auto *p = apvts_.getParameter(kUnisonVoicesId)) {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(clamped)));
+        p->endChangeGesture();
+    }
+    if (isUnisonActive() && !midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
+        updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
+        setRawParamFromUi(dm12::P_POLY_MODE, polyModeForUnison(clamped, isUnisonPoly()), false);
+        unisonVoicesOverride_.store(clamped, std::memory_order_relaxed);
+        updatingPolyFromUnisonUi_.store(false, std::memory_order_relaxed);
+    }
+    recordUndoSnapshot(kUnisonVoicesId);
+    uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void OpenAmDm12Processor::cycleAnalogUnisonModelFromUi()
+{
+    auto ext = getExtendedSettings();
+    ext.rt.unisonModel = (ext.rt.unisonModel == 1) ? 2 : ((ext.rt.unisonModel == 2) ? 0 : 1);
+    applyExtendedSettings(ext, true);
+    uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
 }
 
 float OpenAmDm12Processor::getMacroValue(int macroIdx) const noexcept
@@ -1948,14 +2232,25 @@ void OpenAmDm12Processor::setCompareActive(bool active)
 juce::MemoryBlock OpenAmDm12Processor::captureCompactPatchState() const
 {
     const auto prog = getCurrentProgramCopy();
-    const auto bytes = dm12::serializeProgramDump(prog);
+    auto bytes = dm12::serializeProgramDump(prog);
+    bytes.push_back(static_cast<uint8_t>(getUnisonVoices()));
+    bytes.push_back(static_cast<uint8_t>(unisonVoicesOverride_.load(std::memory_order_relaxed)));
+    bytes.push_back(static_cast<uint8_t>(isUnisonPoly() ? 1 : 0));
     return juce::MemoryBlock(bytes.data(), bytes.size());
 }
 
 void OpenAmDm12Processor::applyCompactPatchState(const juce::MemoryBlock &block)
 {
+    const auto *rawBytes = static_cast<const uint8_t *>(block.getData());
+    size_t syxSize = block.getSize();
+    for (size_t i = 1; i < block.getSize(); ++i) {
+        if (rawBytes[i] == 0xF7) {
+            syxSize = i + 1;
+            break;
+        }
+    }
     dm12::Dm12Program parsed;
-    if (!dm12::parseSingleSyxMessageNoAlloc(static_cast<const uint8_t *>(block.getData()), block.getSize(), parsed)) {
+    if (!dm12::parseSingleSyxMessageNoAlloc(rawBytes, syxSize, parsed)) {
         return;
     }
     {
@@ -1972,6 +2267,19 @@ void OpenAmDm12Processor::applyCompactPatchState(const juce::MemoryBlock &block)
     }
     queueProgramToAudio(parsed);
     pushProgramToApvts(parsed, false);
+    if (block.getSize() >= syxSize + 3) {
+        const auto *tail = static_cast<const uint8_t *>(block.getData()) + syxSize;
+        const int uv = std::clamp(static_cast<int>(tail[0]), 2, 24);
+        const int uo = (tail[1] >= 2) ? std::clamp(static_cast<int>(tail[1]), 2, 24) : 0;
+        const int up = tail[2] != 0 ? 1 : 0;
+        unisonVoicesCache_.store(uv, std::memory_order_relaxed);
+        unisonVoicesOverride_.store(uo, std::memory_order_relaxed);
+        unisonPolyCache_.store(up, std::memory_order_relaxed);
+        suppressApvtsSync_.store(true, std::memory_order_relaxed);
+        if (auto *pv = apvts_.getParameter(kUnisonVoicesId)) pv->setValue(pv->convertTo0to1(static_cast<float>(uv)));
+        if (auto *pp = apvts_.getParameter(kUnisonPolyId)) pp->setValue(pp->convertTo0to1(static_cast<float>(up)));
+        suppressApvtsSync_.store(false, std::memory_order_relaxed);
+    }
     uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
     lastSessionState_.markDirty();
 }
@@ -2566,6 +2874,7 @@ void OpenAmDm12Processor::applyExtendedSettings(const suite::ExtendedSettings &s
         suppressApvtsSync_.store(false, std::memory_order_relaxed);
     }
 
+    unisonModelCache_.store(std::clamp(settings.rt.unisonModel, 0, 2), std::memory_order_relaxed);
     rtSettingsBuf_.publish(settings.rt);
     publishMacroRoutingSnapshot();
     publishTuningTable();
@@ -2978,6 +3287,9 @@ void OpenAmDm12Processor::getStateInformation(juce::MemoryBlock &destData)
     root.setProperty("slot", slotIdx, nullptr);
     root.setProperty("masterVol", getMasterVolume(), nullptr);
     root.setProperty("octaveShift", getOctaveShift(), nullptr);
+    root.setProperty("unisonVoices", getUnisonVoices(), nullptr);
+    root.setProperty("unisonVoicesOverride", unisonVoicesOverride_.load(std::memory_order_relaxed), nullptr);
+    root.setProperty("unisonPoly", isUnisonPoly() ? 1 : 0, nullptr);
     root.setProperty("chordOn", isChordEnabled(), nullptr);
     root.setProperty("polyChordOn", isPolyChordEnabled(), nullptr);
     root.setProperty("pbHeldOnly", isPitchBendHeldOnly(), nullptr);
@@ -3182,6 +3494,19 @@ void OpenAmDm12Processor::setStateInformation(const void *data, int sizeInBytes)
 
             queueProgramToAudio(activeProg);
             pushProgramToApvts(activeProg, false);
+            if (root.hasProperty("unisonVoices")) {
+                const int uv = std::clamp(static_cast<int>(root.getProperty("unisonVoices", 4)), 2, 24);
+                const int uoRaw = static_cast<int>(root.getProperty("unisonVoicesOverride", 0));
+                const int uo = (uoRaw >= 2) ? std::clamp(uoRaw, 2, 24) : 0;
+                const int up = static_cast<int>(root.getProperty("unisonPoly", 1)) != 0 ? 1 : 0;
+                unisonVoicesCache_.store(uv, std::memory_order_relaxed);
+                unisonVoicesOverride_.store(uo, std::memory_order_relaxed);
+                unisonPolyCache_.store(up, std::memory_order_relaxed);
+                suppressApvtsSync_.store(true, std::memory_order_relaxed);
+                if (auto *pv = apvts_.getParameter(kUnisonVoicesId)) pv->setValue(pv->convertTo0to1(static_cast<float>(uv)));
+                if (auto *pp = apvts_.getParameter(kUnisonPolyId)) pp->setValue(pp->convertTo0to1(static_cast<float>(up)));
+                suppressApvtsSync_.store(false, std::memory_order_relaxed);
+            }
             undoManager_.reset(captureCompactPatchState());
             uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
         }

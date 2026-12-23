@@ -116,6 +116,16 @@ void testV6AndV7SingleAndEditDumps()
     check(parseSingleSyxMessage(v7Edit.data(), v7Edit.size(), parsed, &isEdit), "Parse v7 edit buffer");
     check(isEdit && parsed.raw == p.raw, "v7 edit buffer bit-exact");
 
+    // Protocol v6 245-byte (280-packed, 291-byte message) DeepMind App Data variant
+    auto v6App291 = v7Single;
+    v6App291[7] = SYX_PROTO_V6;
+    check(parseSingleSyxMessageNoAlloc(v6App291.data(), v6App291.size(), parsed, &isEdit),
+          "Parse v6 245-byte App Data program dump");
+    check(!isEdit && parsed.protocolVersion == SYX_PROTO_V6 && parsed.unpackedSize == 245,
+          "v6 245-byte App Data metadata preserved");
+    check(serializeProgramDump(parsed) == v6App291,
+          "v6 245-byte App Data dump must round-trip bit-exact");
+
     // Zero-alloc real-time parser parity on v6/v7 single & edit buffer dumps
     Dm12Program parsedNoAlloc;
     bool isEditNoAlloc = false;

@@ -124,6 +124,9 @@ public:
     // Analog dispersion & voice allocation policy
     void setVintageDrift(float norm01) noexcept;
     void setAnalogUnison(int model, float vintage, float body) noexcept;
+    int analogUnisonModel() const noexcept { return unison_.model; }
+    void setUnisonVoicesOverride(int count) noexcept;
+    int unisonVoicesOverride() const noexcept { return unisonVoicesOverride_; }
     void setVoiceSpread(float norm01) noexcept;
     void setPolyphonyLimit(int limit) noexcept;
     void setVoiceStealPriority(int mode) noexcept;   // 0=Oldest,1=Quietest,2=Lowest,3=Highest
@@ -326,6 +329,8 @@ private:
         float lastVcfSmallG = 0.1f;
         float lastGainL = 0.0f;
         float lastGainR = 0.0f;
+        float lastLoGainL = 0.0f;
+        float lastLoGainR = 0.0f;
 
         // Per-voice pink-noise filter state (avoids sharing across voices)
         float pinkB0 = 0.0f;
@@ -369,6 +374,9 @@ private:
     int unisonCountForMode() const noexcept;
     bool isMonoMode() const noexcept;
     int allocateVoiceSlot(int maxVoices);
+    void resumeFreeRunCard(int slot, float fallbackNote) noexcept;
+    void evalCardPhasor(int slot, float &outX, float &outY) const noexcept;
+    void syncMonoUnisonStack() noexcept;
 
     bool isMpeMemberChannel(int ch) const noexcept;
     int mpeMasterChannel() const noexcept { return mpeLowerZone_ ? 0 : 15; }
@@ -377,7 +385,8 @@ private:
 
     void triggerEnvelope(EnvState &env, bool hardReset) noexcept;
     float advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt,
-                          const ModAccum &mod, float paramDrift, float dispEnvScale) noexcept;
+                          const ModAccum &mod, float paramDrift, float dispEnvScale,
+                          uint32_t card, float analogVintage) noexcept;
     float advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
                      float delayMod, float slewMod, float shapeMod,
                      bool lockPhase = false, float lockedPhase = 0.0f) noexcept;
@@ -456,6 +465,14 @@ private:
 
     // Dispersion & voice policy
     openam_unison::Settings unison_;
+    openam_unison::SumStage sumStage_;
+    double analogTime_ = 0.0;
+    float thermal_ = 0.0f;
+    int unisonVoicesOverride_ = 0;
+    int voiceRobin_ = 0;
+    float uniDetuneSmooth_ = 0.0f;
+    float panSpreadSmooth_ = 0.0f;
+    bool unisonSmoothSnap_ = true;
     float vintageDrift_ = 0.0f;
     float voiceSpread_ = 0.0f;
     int polyphonyLimit_ = 0;

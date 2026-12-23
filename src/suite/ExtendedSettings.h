@@ -618,7 +618,7 @@ struct RtSettings
     int scaleLockType = 0;
     float vintageDrift = 0.15f;
     float voiceSpread = 0.0f;
-    int unisonModel = 0;
+    int unisonModel = 1;
     float unisonVintage = 1.0f;
     float unisonBody = 1.0f;
     bool authenticDac = true;
