@@ -9,7 +9,7 @@ on:
     inputs:
       mac_runner:
         description: macOS runner image
-        default: macos-15
+        default: macos-15-intel
       only_mac:
         description: Build macOS only
         type: boolean
@@ -40,7 +40,7 @@ jobs:
       - id: m
         shell: bash
         env:
-          MAC_RUNNER: ${{ inputs.mac_runner || 'macos-15' }}
+          MAC_RUNNER: ${{ inputs.mac_runner || 'macos-15-intel' }}
           ONLY_MAC: ${{ inputs.only_mac && 'true' || 'false' }}
           WANT_MAC: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.pull_request.labels.*.name, 'mac') || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
         run: |
