@@ -416,7 +416,8 @@ private:
     std::atomic<uint8_t> lastNonUniPolyMode_{dm12::POLY_36};
     double lastTapTimeSec_ = 0.0;
     bool autoAuditionActive_ = false;
-    int autoAuditionNote_ = 60;
+    std::array<int, 3> autoAuditionNotes_{{60, 64, 67}};
+    int autoAuditionCount_ = 0;
 
     juce::File customUserBanksDir_;
 

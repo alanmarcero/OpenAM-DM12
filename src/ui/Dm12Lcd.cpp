@@ -10,15 +10,23 @@ namespace dm12ui {
 
 namespace {
 
-const juce::Colour kLcdBgTop   (0xFFEAF2F8);
-const juce::Colour kLcdBgBot   (0xFFD6E2EC);
-const juce::Colour kLcdInk     (0xFF1F2B36);
-const juce::Colour kLcdInkMid  (0xFF536373);
-const juce::Colour kLcdInkLight(0xFF93A3B3);
+const juce::Colour kLcdBgTop   (0xFFE3F0F8);
+const juce::Colour kLcdBgBot   (0xFFC9DCE8);
+const juce::Colour kLcdInk     (0xFF15222D);
+const juce::Colour kLcdInkMid  (0xFF4A5D6E);
+const juce::Colour kLcdInkLight(0xFF889CAD);
 
 inline juce::Rectangle<float> lcdGlassFromBezel(juce::Rectangle<float> bezel)
 {
     return bezel.reduced(5.0f, 5.0f);
+}
+
+juce::String formatLcdParamValue(const OpenAmDm12Processor &proc, int offset)
+{
+    if (offset == dm12::P_POLY_MODE && proc.isUnisonActive()) {
+        return (proc.isUnisonPoly() ? "UNISON-" : "MONO-") + juce::String(proc.getActiveUnisonVoiceCount());
+    }
+    return dm12::formatParamValue(offset, proc.getRawParam(offset));
 }
 
 inline float evalCurveNorm(float t, float curveNorm)
@@ -51,7 +59,7 @@ int ctrlSeqHeaderParamForIndex(int idx) noexcept
 
 void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
                       const OpenAmDm12Processor &proc, int envIdx,
-                      const juce::String &title, bool highlight)
+                      const juce::String &title, bool highlight, float liveEnvLvl)
 {
     const auto hdr = box.removeFromTop(10.0f);
     g.setColour(highlight ? kLcdInk : kLcdInkMid);
@@ -87,19 +95,19 @@ void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
     const float yBot = plot.getBottom();
     envPath.startNewSubPath(x0, yBot);
 
-    constexpr int kSegPts = 10;
+    constexpr int kSegPts = 12;
     for (int i = 1; i <= kSegPts; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(kSegPts);
         const float y = yBot - evalCurveNorm(t, ac) * h;
         envPath.lineTo(x0 + t * wA, y);
     }
+    // Falling stages negate curveNorm so raw=0 (-1.0) draws concave RC exponential decay matching hardware DSP.
     for (int i = 1; i <= kSegPts; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(kSegPts);
-        const float lvl = 1.0f + (s - 1.0f) * evalCurveNorm(t, dc);
+        const float lvl = 1.0f + (s - 1.0f) * evalCurveNorm(t, -dc);
         envPath.lineTo(x0 + wA + t * wD, yBot - lvl * h);
     }
 
-    // Sustain slope driven by SUS_CURVE (base + 7): center 128 = flat, >128 rises toward 1.0, <128 decays toward 0.0
     const float sTarget = (sc >= 0.0f) ? (s + (1.0f - s) * sc * 0.85f)
                                        : (s * (1.0f + sc * 0.85f));
     const float sEnd = std::clamp(sTarget, 0.0f, 1.0f);
@@ -112,7 +120,7 @@ void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
 
     for (int i = 1; i <= kSegPts; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(kSegPts);
-        const float lvl = sEnd * (1.0f - evalCurveNorm(t, rc));
+        const float lvl = sEnd * (1.0f - evalCurveNorm(t, -rc));
         envPath.lineTo(x0 + wA + wD + wS + t * wR, yBot - lvl * h);
     }
 
@@ -120,69 +128,129 @@ void drawMiniEnvGraph(juce::Graphics &g, juce::Rectangle<float> box,
     fillPath.lineTo(plot.getRight(), yBot);
     fillPath.closeSubPath();
 
-    g.setColour(kLcdInkMid.withAlpha(highlight ? 0.55f : 0.42f));
+    g.setColour(kLcdInkMid.withAlpha(highlight ? 0.46f : 0.30f));
     g.fillPath(fillPath);
     g.setColour(kLcdInk);
     g.strokePath(envPath, juce::PathStrokeType(1.1f));
+
+    if (liveEnvLvl > 0.02f) {
+        const float barH = std::clamp(liveEnvLvl, 0.0f, 1.0f) * h;
+        g.setColour(kLcdInk.withAlpha(0.75f));
+        g.fillRect(plot.getRight() - 2.2f, yBot - barH, 1.8f, barH);
+    }
+}
+
+float evalStaticPatchWave(const OpenAmDm12Processor &proc, float phase01, float detunePhaseOffset)
+{
+    const bool sawEn = proc.getRawParam(dm12::P_OSC1_SAW_EN) != 0;
+    const bool pulEn = proc.getRawParam(dm12::P_OSC1_PULSE_EN) != 0;
+    const float pwm = 0.50f + (static_cast<float>(proc.getRawParam(dm12::P_OSC1_PWM_DEPTH)) / 255.0f) * 0.42f;
+    const float osc2Lvl = static_cast<float>(proc.getRawParam(dm12::P_OSC2_LEVEL)) / 255.0f;
+    const float nw = (static_cast<float>(proc.getRawParam(dm12::P_OSC2_TMOD_DEPTH)) / 255.0f) * 0.30f;
+
+    const float p1 = std::fmod(phase01 + detunePhaseOffset + 4.0f, 1.0f);
+    float y = 0.0f;
+    float norm = 0.0f;
+    if (sawEn) {
+        y += (2.0f * p1 - 1.0f) * 0.65f;
+        norm += 0.65f;
+    }
+    if (pulEn) {
+        y += ((p1 < pwm) ? 0.85f : -0.85f) * 0.65f;
+        norm += 0.55f;
+    }
+    if (sawEn && pulEn) {
+        y *= 0.68f;
+        norm *= 0.68f;
+    }
+    if (osc2Lvl > 0.02f) {
+        const float p2 = std::fmod(phase01 * 1.0f + detunePhaseOffset * 1.35f + 4.0f, 1.0f);
+        float o2 = -1.0f;
+        if (nw < 0.005f) {
+            o2 = (p2 < 0.5f) ? 1.0f : -1.0f;
+        } else {
+            const float e1 = 0.25f - 0.5f * nw, e2 = 0.25f + 0.5f * nw;
+            const float e3 = 0.75f - 0.5f * nw, e4 = 0.75f + 0.5f * nw;
+            if (p2 < e1 || (p2 >= e2 && p2 < 0.5f) || (p2 >= e3 && p2 < e4)) o2 = 1.0f;
+        }
+        y += o2 * osc2Lvl * 0.60f;
+        norm += osc2Lvl * 0.60f;
+    }
+    if (norm < 1e-4f) {
+        const float nse = static_cast<float>(proc.getRawParam(dm12::P_NOISE_LEVEL)) / 255.0f;
+        if (nse > 0.01f) {
+            return std::sin(p1 * 37.699f) * 0.45f * nse + std::cos(p1 * 75.398f) * 0.30f * nse;
+        }
+        return 0.0f;
+    }
+    return std::clamp(y / std::max(0.55f, norm), -1.0f, 1.0f);
 }
 
 void drawWaveformPlot(juce::Graphics &g, juce::Rectangle<float> box,
                       const OpenAmDm12Processor &proc, const dm12::Telemetry &telem,
                       bool reducedMotion)
 {
-    g.setColour(kLcdInk.withAlpha(0.28f));
+    g.setColour(kLcdInk.withAlpha(0.32f));
     g.drawRect(box, 0.7f);
 
     const auto plot = box.reduced(2.5f, 2.5f);
     const float cx = plot.getX();
     const float cy = plot.getCentreY();
     const float w = plot.getWidth();
-    const float amp = plot.getHeight() * 0.42f;
+    const float amp = plot.getHeight() * 0.43f;
 
-    const int lastOff = proc.getLastEditedParamOffset();
-    const int shape = proc.getRawParam(dm12::P_LFO1_SHAPE);
-    const float phaseShift = reducedMotion ? 0.0f : telem.lfo1Phase;
-    const float detuneNorm = static_cast<float>(proc.getRawParam(dm12::P_UNISON_DETUNE)) / 255.0f;
+    // Subtle hardware oscilloscope center zero-line & quarter graticule ticks
+    g.setColour(kLcdInkMid.withAlpha(0.24f));
+    g.drawHorizontalLine(static_cast<int>(cy), plot.getX(), plot.getRight());
+    for (int q = 1; q < 4; ++q) {
+        const float qx = cx + w * (static_cast<float>(q) * 0.25f);
+        g.drawVerticalLine(static_cast<int>(qx), cy - 2.0f, cy + 2.0f);
+    }
 
-    const int numLines = (lastOff == dm12::P_UNISON_DETUNE || proc.getRawParam(dm12::P_POLY_MODE) != dm12::POLY_36) ? 7 : 3;
-    for (int k = 0; k < numLines; ++k) {
-        const float spread = (numLines > 1)
-            ? (static_cast<float>(k) / static_cast<float>(numLines - 1) - 0.5f) * (0.26f * std::max(0.32f, detuneNorm))
-            : 0.0f;
+    // 1. Live phase-locked audio oscilloscope when synth voices are sounding
+    if (telem.scopeActive && !reducedMotion) {
         juce::Path wave;
-        constexpr int kPts = 48;
+        juce::Path fill;
+        for (int i = 0; i < dm12::SCOPE_POINTS; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(dm12::SCOPE_POINTS - 1);
+            const float px = cx + u * w;
+            const float py = cy - std::clamp(telem.scopeWave[static_cast<size_t>(i)], -1.0f, 1.0f) * amp;
+            if (i == 0) {
+                wave.startNewSubPath(px, py);
+                fill.startNewSubPath(px, cy);
+                fill.lineTo(px, py);
+            } else {
+                wave.lineTo(px, py);
+                fill.lineTo(px, py);
+            }
+        }
+        fill.lineTo(cx + w, cy);
+        fill.closeSubPath();
+        g.setColour(kLcdInkMid.withAlpha(0.22f));
+        g.fillPath(fill);
+        g.setColour(kLcdInk);
+        g.strokePath(wave, juce::PathStrokeType(1.30f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return;
+    }
+
+    // 2. Stationary, calm patch oscillator waveform preview at idle (never scrolls with LFO phase!)
+    const bool unisonOn = proc.isUnisonActive();
+    const float detuneNorm = static_cast<float>(proc.getRawParam(dm12::P_UNISON_DETUNE)) / 255.0f;
+    const int traces = unisonOn ? 3 : 1;
+    constexpr int kPts = 72;
+    for (int tr = traces - 1; tr >= 0; --tr) {
+        const float off = (tr == 0) ? 0.0f : ((tr == 1 ? -1.0f : 1.0f) * (0.04f + 0.08f * detuneNorm));
+        juce::Path wave;
         for (int i = 0; i <= kPts; ++i) {
             const float u = static_cast<float>(i) / static_cast<float>(kPts);
-            const float ph = std::fmod(u * 1.15f + phaseShift * 0.35f + spread + 4.0f, 1.0f);
-            float yv = 0.0f;
-            if (lastOff == dm12::P_OSC2_TMOD_DEPTH) {
-                const float nw = (static_cast<float>(proc.getRawParam(dm12::P_OSC2_TMOD_DEPTH)) / 255.0f) * 0.30f;
-                const float e1 = 0.25f - 0.5f * nw;
-                const float e2 = 0.25f + 0.5f * nw;
-                const float e3 = 0.75f - 0.5f * nw;
-                const float e4 = 0.75f + 0.5f * nw;
-                if (ph < e1) yv = 1.0f;
-                else if (ph < e2) yv = -1.0f;
-                else if (ph < 0.5f) yv = 1.0f;
-                else if (ph < e3) yv = -1.0f;
-                else if (ph < e4) yv = 1.0f;
-                else yv = -1.0f;
-            } else {
-                switch (shape) {
-                    case dm12::LFO_TRI:     yv = (ph < 0.25f) ? ph * 4.0f : (ph < 0.75f ? 2.0f - ph * 4.0f : ph * 4.0f - 4.0f); break;
-                    case dm12::LFO_SQUARE:  yv = (ph < 0.5f) ? 0.92f : -0.92f; break;
-                    case dm12::LFO_RAMP_UP: yv = 2.0f * ph - 1.0f; break;
-                    case dm12::LFO_RAMP_DN: yv = 1.0f - 2.0f * ph; break;
-                    default:                yv = std::sin(ph * 6.283185f); break;
-                }
-            }
+            const float yv = evalStaticPatchWave(proc, u * 2.0f, off);
             const float px = cx + u * w;
             const float py = cy - yv * amp;
             if (i == 0) wave.startNewSubPath(px, py);
             else wave.lineTo(px, py);
         }
-        g.setColour(k == 0 ? kLcdInk : kLcdInkMid.withAlpha(0.38f));
-        g.strokePath(wave, juce::PathStrokeType(k == 0 ? 1.3f : 0.75f));
+        g.setColour(tr == 0 ? kLcdInk : kLcdInkMid.withAlpha(0.32f));
+        g.strokePath(wave, juce::PathStrokeType(tr == 0 ? 1.25f : 0.75f));
     }
 }
 
@@ -217,11 +285,13 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
 
     const auto metaBar = glass.removeFromTop(11.0f);
     g.setColour(kLcdInk);
-    g.setFont(Fonts::instance().makeMono(7.6f));
+    g.setFont(Fonts::instance().makeMono(7.5f));
     const juce::String catStr = dm12::categoryName(prog.category());
-    const juce::String seqStr = (prog.get(dm12::P_SEQ_ENABLE) != 0) ? "SEQ ON"
-                              : (prog.get(dm12::P_ARP_ON) != 0 ? "ARP ON" : "SEQ OFF");
-    const juce::String bpmStr = juce::String::formatted("BPM:%d", 20 + static_cast<int>(prog.get(dm12::P_ARP_RATE)));
+    const bool seqOn = prog.get(dm12::P_SEQ_ENABLE) != 0;
+    const bool arpOn = prog.get(dm12::P_ARP_ON) != 0;
+    const juce::String seqStr = (arpOn && seqOn) ? "ARP+SEQ" : (arpOn ? "ARP ON" : (seqOn ? "SEQ ON" : "ARP OFF"));
+    const int dispBpm = (telem.effectiveBpm >= 20) ? telem.effectiveBpm : (20 + static_cast<int>(prog.get(dm12::P_ARP_RATE)));
+    const juce::String bpmStr = juce::String::formatted("BPM:%d", dispBpm);
     g.drawText(catStr, metaBar.withTrimmedLeft(3.0f), juce::Justification::centredLeft);
     g.drawText(seqStr, metaBar, juce::Justification::centred);
     g.drawText(bpmStr, metaBar.withTrimmedRight(3.0f), juce::Justification::centredRight);
@@ -242,45 +312,56 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         g.drawText("COMPARE: STORED PATCH", botBar.reduced(3.0f, 0.0f), juce::Justification::centred);
     } else {
         const auto &meta = dm12::paramMeta(lastOff);
-        const uint8_t curVal = proc.getRawParam(lastOff);
-        const juce::String valStr = juce::String(meta.name) + ": " + dm12::formatParamValue(lastOff, curVal);
+        const juce::String valStr = juce::String(meta.name) + ": " + formatLcdParamValue(proc, lastOff);
         g.drawText(valStr, botBar.reduced(3.0f, 0.0f), juce::Justification::centredLeft, true);
     }
 
     const auto envArea = glass.removeFromBottom(36.0f).reduced(2.0f, 1.5f);
     const float envW = envArea.getWidth() / 3.0f;
     drawMiniEnvGraph(g, juce::Rectangle<float>(envArea.getX(), envArea.getY(), envW - 1.0f, envArea.getHeight()),
-                     proc, 0, "VCA ENV", state.selectedEnv == 0);
+                     proc, 0, "VCA ENV", state.selectedEnv == 0, telem.env1Level);
     drawMiniEnvGraph(g, juce::Rectangle<float>(envArea.getX() + envW + 0.5f, envArea.getY(), envW - 1.0f, envArea.getHeight()),
-                     proc, 1, "VCF ENV", state.selectedEnv == 1);
+                     proc, 1, "VCF ENV", state.selectedEnv == 1, telem.env2Level);
     drawMiniEnvGraph(g, juce::Rectangle<float>(envArea.getX() + envW * 2.0f + 1.0f, envArea.getY(), envW - 1.0f, envArea.getHeight()),
-                     proc, 2, "MOD ENV", state.selectedEnv == 2);
+                     proc, 2, "MOD ENV", state.selectedEnv == 2, telem.env3Level);
 
     const auto midArea = glass.reduced(2.0f, 2.0f);
-    const auto leftCol = midArea.withWidth(38.0f);
-    const auto rightPlot = midArea.withTrimmedLeft(40.0f);
+    const auto leftCol = midArea.withWidth(42.0f);
+    const auto rightPlot = midArea.withTrimmedLeft(44.0f);
 
-    g.setColour(kLcdInk.withAlpha(0.4f));
-    g.drawRect(leftCol.withHeight(19.0f), 0.7f);
-    g.setFont(Fonts::instance().makeMono(7.5f));
+    const auto modeBox = leftCol.withHeight(20.0f);
+    g.setColour(kLcdInk.withAlpha(0.12f));
+    g.fillRect(modeBox);
+    g.setColour(kLcdInk.withAlpha(0.45f));
+    g.drawRect(modeBox, 0.7f);
+    g.setFont(Fonts::instance().makeMono(7.3f));
     g.setColour(kLcdInk);
     const juce::String modeTxt = proc.isUnisonActive()
         ? ((proc.isUnisonPoly() ? "UNI-" : "MON-") + juce::String(proc.getActiveUnisonVoiceCount()))
         : juce::String(dm12::polyModeName(prog.get(dm12::P_POLY_MODE)));
     const int uniModel = proc.getAnalogUnisonModel();
     const juce::String subModeTxt = state.envCurvesMode ? "CURVES"
-        : (proc.isUnisonActive() && uniModel > 0 ? (uniModel == 2 ? "ANLG-F" : "ANALOG") : "36-VOX");
-    g.drawText(modeTxt, leftCol.withHeight(10.0f), juce::Justification::centred);
-    g.drawText(subModeTxt, leftCol.withTop(leftCol.getY() + 9.0f).withHeight(10.0f), juce::Justification::centred);
+        : (proc.isUnisonActive() ? (uniModel == 2 ? "ANLG-F" : (uniModel == 1 ? "ANALOG" : "DIGITL")) : "36-VOX");
+    g.drawText(modeTxt, modeBox.withHeight(10.0f), juce::Justification::centred);
+    g.setColour(kLcdInkMid);
+    g.drawText(subModeTxt, modeBox.withTop(modeBox.getY() + 9.5f).withHeight(10.0f), juce::Justification::centred);
 
+    const auto statBox = leftCol.withTrimmedTop(21.5f);
+    g.setFont(Fonts::instance().makeMono(6.9f));
+    g.setColour(kLcdInk);
+    g.drawText(juce::String::formatted("VOX:%02d", telem.activeVoiceCount),
+               statBox.withHeight(8.5f), juce::Justification::centredLeft);
     const uint8_t curByte = proc.getRawParam(lastOff);
     const uint8_t stoByte = stored.get(lastOff);
-    g.setFont(Fonts::instance().makeMono(7.8f));
-    g.drawText(juce::String::formatted("%3d", static_cast<int>(curByte)),
-               leftCol.withTop(leftCol.getBottom() - 18.0f).withHeight(9.0f), juce::Justification::centred);
     g.setColour(kLcdInkMid);
-    g.drawText(juce::String::formatted("%3d", static_cast<int>(stoByte)),
-               leftCol.withTop(leftCol.getBottom() - 9.0f).withHeight(9.0f), juce::Justification::centred);
+    if (curByte != stoByte) {
+        g.drawText(juce::String::formatted("SAV:%d", static_cast<int>(stoByte)),
+                   statBox.withTop(statBox.getY() + 8.5f).withHeight(8.5f), juce::Justification::centredLeft);
+    } else {
+        const int oct = proc.getOctaveShift();
+        g.drawText("OCT:" + (oct > 0 ? "+" + juce::String(oct) : juce::String(oct)),
+                   statBox.withTop(statBox.getY() + 8.5f).withHeight(8.5f), juce::Justification::centredLeft);
+    }
 
     drawWaveformPlot(g, rightPlot, proc, telem, reducedMotion);
 }
@@ -558,7 +639,7 @@ void drawMenuListScreen(juce::Graphics &g, juce::Rectangle<float> glass,
 
         juce::String valStr;
         if (item.paramOffset >= 0) {
-            valStr = dm12::formatParamValue(item.paramOffset, proc.getRawParam(item.paramOffset));
+            valStr = formatLcdParamValue(proc, item.paramOffset);
         } else {
             switch (item.customAction) {
                 case 1: valStr = proc.isPitchBendHeldOnly() ? "HELD" : "ALL"; break;
@@ -589,6 +670,17 @@ void drawMenuListScreen(juce::Graphics &g, juce::Rectangle<float> glass,
                         }
                     }
                     valStr = juce::String(diffs) + " DIFFS";
+                    break;
+                }
+                case 17:
+                    valStr = juce::String(proc.getUnisonVoices()) + " VOX";
+                    break;
+                case 18:
+                    valStr = proc.isUnisonPoly() ? "POLY" : "MONO";
+                    break;
+                case 19: {
+                    const int m = proc.getAnalogUnisonModel();
+                    valStr = (m == 1) ? "ANALOG" : (m == 2 ? "ANLG FULL" : "CLASSIC");
                     break;
                 }
                 default: break;
@@ -691,10 +783,13 @@ std::vector<LcdMenuItem> Dm12LcdState::getMenuItemsForCurrentPage() const
         case LcdPage::PolyEdit:
             return {
                 {"POLYPHONY",   dm12::P_POLY_MODE, 0},
-                {"PRIORITY",    dm12::P_VOICE_PRIORITY, 0},
-                {"ENV TRIG",    dm12::P_ENV_TRIG_MODE, 0},
+                {"UNI VOICES",  -1, 17},
+                {"UNI MODE",    -1, 18},
+                {"UNI MODEL",   -1, 19},
                 {"UNI DETUNE",  dm12::P_UNISON_DETUNE, 0},
                 {"PAN SPREAD",  dm12::P_VCA_PAN_SPREAD, 0},
+                {"PRIORITY",    dm12::P_VOICE_PRIORITY, 0},
+                {"ENV TRIG",    dm12::P_ENV_TRIG_MODE, 0},
                 {"KEY RESET",   dm12::P_OSC_KEY_RESET, 0},
                 {"VOICE DRFT",  dm12::P_VOICE_DRIFT, 0},
                 {"PARAM DRFT",  dm12::P_PARAM_DRIFT, 0},
@@ -814,7 +909,13 @@ void drawGraphicLcd(juce::Graphics &g,
     g.saveState();
     g.reduceClipRegion(glass.toNearestInt());
 
-    g.setColour(juce::Colours::black.withAlpha(0.22f));
+    // Subtle dot-matrix LCD scanline texture for authentic backlit hardware feel
+    g.setColour(kLcdInk.withAlpha(0.032f));
+    for (int sy = static_cast<int>(glass.getY()) + 1; sy < static_cast<int>(glass.getBottom()); sy += 2) {
+        g.drawHorizontalLine(sy, glass.getX(), glass.getRight());
+    }
+
+    g.setColour(juce::Colours::black.withAlpha(0.26f));
     g.drawHorizontalLine(static_cast<int>(glass.getY()), glass.getX(), glass.getRight());
     g.drawVerticalLine(static_cast<int>(glass.getX()), glass.getY(), glass.getBottom());
 
@@ -989,7 +1090,9 @@ bool handleLcdMouseDown(juce::Point<float> pos,
                 const bool alreadySelected = (clicked == state.selectedRow);
                 state.selectedRow = clicked;
                 const auto &item = items[static_cast<size_t>(clicked)];
-                if (!rightClick && item.customAction != 0) {
+                const bool isSteppedCustom = (item.customAction == 7 || item.customAction == 17
+                                           || item.customAction == 18 || item.customAction == 19);
+                if (!rightClick && item.customAction != 0 && (!isSteppedCustom || alreadySelected)) {
                     if (onGlobalAction) onGlobalAction(item.customAction);
                 } else if (!rightClick && alreadySelected && item.paramOffset >= 0) {
                     const auto &m = dm12::paramMeta(item.paramOffset);
@@ -1046,14 +1149,14 @@ bool handleLcdMouseDrag(juce::Point<float> pos,
     return true;
 }
 
-bool isGlobalTransposeSelected(const Dm12LcdState &state) noexcept
+int selectedLcdCustomAction(const Dm12LcdState &state) noexcept
 {
     const auto items = state.getMenuItemsForCurrentPage();
     if (items.empty()) {
-        return false;
+        return 0;
     }
     const size_t idx = static_cast<size_t>(std::clamp(state.selectedRow, 0, static_cast<int>(items.size()) - 1));
-    return items[idx].customAction == 7;
+    return items[idx].customAction;
 }
 
 void adjustSelectedLcdItem(OpenAmDm12Processor &proc, Dm12LcdState &state, int deltaSteps)
@@ -1067,8 +1170,24 @@ void adjustSelectedLcdItem(OpenAmDm12Processor &proc, Dm12LcdState &state, int d
     }
     const int off = state.getSelectedParamOffset(proc);
     if (off < 0) {
-        if (isGlobalTransposeSelected(state)) {
-            proc.setGlobalTranspose(proc.getGlobalTranspose() + deltaSteps);
+        switch (selectedLcdCustomAction(state)) {
+            case 7:
+                proc.setGlobalTranspose(proc.getGlobalTranspose() + deltaSteps);
+                break;
+            case 17:
+                proc.setUnisonVoicesFromUi(std::clamp(proc.getUnisonVoices() + deltaSteps, 2, 24));
+                break;
+            case 18:
+                proc.setUnisonPolyFromUi(!proc.isUnisonPoly());
+                break;
+            case 19: {
+                auto ext = proc.getExtendedSettings();
+                ext.rt.unisonModel = (ext.rt.unisonModel + (deltaSteps > 0 ? 1 : 2)) % 3;
+                proc.applyExtendedSettings(ext, true);
+                break;
+            }
+            default:
+                break;
         }
         return;
     }
@@ -1092,8 +1211,24 @@ void setSelectedLcdItemNorm(OpenAmDm12Processor &proc, Dm12LcdState &state, floa
     const float c = std::clamp(norm01, 0.0f, 1.0f);
     const int off = state.getSelectedParamOffset(proc);
     if (off < 0) {
-        if (isGlobalTransposeSelected(state)) {
-            proc.setGlobalTranspose(static_cast<int>(std::lround(-48.0f + c * 96.0f)));
+        switch (selectedLcdCustomAction(state)) {
+            case 7:
+                proc.setGlobalTranspose(static_cast<int>(std::lround(-48.0f + c * 96.0f)));
+                break;
+            case 17:
+                proc.setUnisonVoicesFromUi(std::clamp(2 + static_cast<int>(std::lround(c * 22.0f)), 2, 24));
+                break;
+            case 18:
+                proc.setUnisonPolyFromUi(c >= 0.5f);
+                break;
+            case 19: {
+                auto ext = proc.getExtendedSettings();
+                ext.rt.unisonModel = std::clamp(static_cast<int>(std::lround(c * 2.0f)), 0, 2);
+                proc.applyExtendedSettings(ext, true);
+                break;
+            }
+            default:
+                break;
         }
         return;
     }

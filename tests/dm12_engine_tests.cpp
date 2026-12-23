@@ -1956,6 +1956,271 @@ void testRenderRealSyxBank(const std::string &path)
               << ", silent=" << silentCount << ", nonFinite=" << nonFiniteCount << ")\n";
 }
 
+void testSmoothReleaseTailsScopeAndQuietPresets()
+{
+    // 1. Quantitative smooth envelope release verification across all rCurve shapes (0, 64, 128, 192, 255)
+    // and release fader settings: must fade monotonically & asymptotically with zero abrupt step drop.
+    for (uint8_t rCurve : {uint8_t(0), uint8_t(64), uint8_t(128), uint8_t(192), uint8_t(255)}) {
+        for (uint8_t rVal : {uint8_t(48), uint8_t(96), uint8_t(148)}) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 128);
+            eng.setVintageDrift(0.0f);
+            auto p = Dm12Program::initProgram();
+            p.set(P_POLY_MODE, POLY_MONO);
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC1_PULSE_EN, 0);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 240);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_PARAM_DRIFT, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_D, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_ENV1_R, rVal);
+            p.set(P_ENV1_R_CURVE, rCurve);
+            eng.loadProgram(p);
+            eng.noteOn(60, 0.9f);
+            (void)renderSamples(eng, 4800);
+            const float startEnv = eng.telemetry().env1Level;
+            check(startEnv > 0.95f, "Sustain level before release must be ~1.0");
+
+            eng.noteOff(60);
+            float prevEnv = startEnv;
+            float maxStepDb = 0.0f;
+            bool monotonic = true;
+            bool reachedTail = false;
+            constexpr int kWin = 480; // 10 ms windows
+            for (int w = 0; w < 600; ++w) {
+                const auto st = renderSamples(eng, kWin);
+                check(st.allFinite, "Release audio must stay strictly finite");
+                const float curEnv = eng.telemetry().env1Level;
+                if (curEnv > prevEnv + 1e-6f) {
+                    monotonic = false;
+                }
+                if (prevEnv > 1e-3f && curEnv > 1e-5f) {
+                    const float stepDb = 20.0f * std::log10(prevEnv / curEnv);
+                    maxStepDb = std::max(maxStepDb, stepDb);
+                }
+                // Guard against abrupt cliff from > -35 dB straight to 0 in a single 10 ms window
+                check(!(prevEnv > 0.018f && curEnv == 0.0f),
+                      "Release must never cut abruptly from > -35 dB to 0 (rVal=" + std::to_string(rVal)
+                      + " rCurve=" + std::to_string(rCurve) + " prevEnv=" + std::to_string(prevEnv) + ")");
+                if (curEnv > 0.0f && curEnv < 5e-4f) {
+                    reachedTail = true;
+                }
+                prevEnv = curEnv;
+                if (eng.activeVoiceCount() == 0) {
+                    break;
+                }
+            }
+            check(monotonic, "Release envelope must be strictly monotonic non-increasing");
+            check(reachedTail, "Release must pass smoothly through deep <-66 dB tail before idle (rVal="
+                  + std::to_string(rVal) + " rCurve=" + std::to_string(rCurve) + ")");
+            check(maxStepDb < 14.0f, "Release 10 ms dB drop too steep: " + std::to_string(maxStepDb) + " dB");
+            check(eng.activeVoiceCount() == 0, "Releasing voice must reach clean idle state");
+        }
+    }
+
+    // 2. Concave (rCurve=0, hardware default) drops faster initially than Convex (rCurve=255)
+    {
+        auto envAfterMs = [](uint8_t rCurve, int samples) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 128);
+            auto p = Dm12Program::initProgram();
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_ENV1_R, 128);
+            p.set(P_ENV1_R_CURVE, rCurve);
+            eng.loadProgram(p);
+            eng.noteOn(60, 1.0f);
+            (void)renderSamples(eng, 2400);
+            eng.noteOff(60);
+            (void)renderSamples(eng, samples);
+            return eng.telemetry().env1Level;
+        };
+        const float eConcave = envAfterMs(0, 7200);   // 150 ms into R=128 release
+        const float eConvex  = envAfterMs(255, 7200);
+        check(eConcave < eConvex * 0.75f,
+              "Concave R_CURVE=0 must drop faster initially than Convex R_CURVE=255 ("
+              + std::to_string(eConcave) + " vs " + std::to_string(eConvex) + ")");
+    }
+
+    // 3. Phase-locked oscilloscope telemetry & global LFO reset determinism
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 256);
+        auto p = Dm12Program::initProgram();
+        p.set(P_LFO1_MONO_MODE, 1);
+        p.set(P_LFO1_RATE, 140);
+        p.set(P_VCF_LFO_DEPTH, 160);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_ENV1_R, 0);
+        eng.loadProgram(p);
+        (void)renderSamples(eng, 1024);
+        check(!eng.telemetry().scopeActive, "Oscilloscope telemetry must be inactive at silence");
+
+        eng.reset();
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        std::vector<float> run1;
+        (void)renderSamples(eng, 4096, &run1);
+        check(eng.telemetry().scopeActive, "Oscilloscope telemetry must activate when voices sound");
+        float scopePeak = 0.0f;
+        for (float s : eng.telemetry().scopeWave) scopePeak = std::max(scopePeak, std::abs(s));
+        check(scopePeak > 0.25f && scopePeak <= 1.0f, "Scope snapshot must capture normalized waveform");
+
+        eng.noteOff(60);
+        (void)renderSamples(eng, 8192);
+        check(!eng.telemetry().scopeActive, "Oscilloscope telemetry must return to idle after release tail");
+
+        // Advance arbitrary time, then reset() -> next render must be bit-identical to run1
+        (void)renderSamples(eng, 7777);
+        eng.reset();
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        std::vector<float> run2;
+        (void)renderSamples(eng, 4096, &run2);
+        check(run1 == run2, "Dm12Engine::reset() must reset global Mono LFOs deterministically");
+    }
+
+    // 4. Zero-click voice steal / re-strike declick continuity + signed negative Mod Matrix depths
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 128);
+        eng.setPolyphonyLimit(1);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_36);
+        p.set(P_OSC1_SAW_EN, 0);
+        p.set(P_OSC1_PULSE_EN, 1);
+        p.set(P_OSC1_PWM_DEPTH, 0);
+        p.set(P_OSC2_LEVEL, 0);
+        p.set(P_VCF_FREQ, 140);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_ENV1_R, 140);
+        // Signed negative Mod Matrix depth on VCF Env when slider base = 0
+        p.setModSlot(0, MSRC_MOD_WHEEL, MDST_VCF_ENV, -96);
+        eng.loadProgram(p);
+
+        eng.setModWheel(0.0f);
+        eng.noteOn(60, 0.95f);
+        std::vector<float> baseBuf;
+        (void)renderSamples(eng, 2048, &baseBuf);
+        check(!baseBuf.empty(), "Base render must produce samples");
+        const float preStealSample = baseBuf.back();
+
+        // Steal the single active voice with a different note -> boundary sample step must be smooth (no cliff pop)
+        eng.noteOn(67, 0.95f);
+        std::vector<float> postBuf;
+        (void)renderSamples(eng, 256, &postBuf);
+        const float boundaryStep = std::abs(postBuf.front() - preStealSample);
+        check(boundaryStep < 0.08f, "Voice-steal declick must prevent boundary pop (step=" + std::to_string(boundaryStep) + ")");
+
+        // Negative Mod Matrix depth on MDST_VCF_ENV must darken filter when ModWheel=1
+        eng.setModWheel(1.0f);
+        std::vector<float> negModBuf;
+        (void)renderSamples(eng, 2048, &negModBuf);
+        check(highFreqEnergy(negModBuf) < highFreqEnergy(baseBuf) * 0.75,
+              "Negative Mod Matrix depth on MDST_VCF_ENV must modulate below zero slider base");
+    }
+
+    // 5. Overlapping Mono/Mono-Unison note-offs must NOT re-reset active note envelopes or kill release tail,
+    //    and Gate-mode VCA (P_VCA_ENV_DEPTH=0) must fade smoothly via analog gate RC without an 8-sample chop.
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 128);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_MONO4);
+        p.set(P_ENV_TRIG_MODE, 1); // Re-Trig
+        p.set(P_VOICE_PRIORITY, 2); // Last-note priority
+        p.set(P_ENV1_A, 60); // ~55 ms attack so an unwanted re-reset drops level to ~0
+        p.set(P_ENV1_D, 120);
+        p.set(P_ENV1_S, 220);
+        p.set(P_ENV1_R, 150);
+        eng.loadProgram(p);
+
+        eng.noteOn(48, 0.9f);
+        (void)renderSamples(eng, 2400);
+        eng.noteOn(60, 0.9f);
+        (void)renderSamples(eng, 12000); // reach full sustain on note 60
+        const float envBeforeBgLift = eng.telemetry().env1Level;
+        check(envBeforeBgLift > 0.80f, "Mono-4 lead must reach sustain on overlapped top note");
+
+        // Lifting earlier background key 48 while 60 is sounding must NOT retrigger/drop env1!
+        eng.noteOff(48);
+        (void)renderSamples(eng, 256);
+        check(eng.telemetry().env1Level > envBeforeBgLift * 0.95f,
+              "Lifting non-sounding background mono key must not reset active note envelope");
+
+        // Releasing 60 now must preserve smooth long release tail
+        eng.noteOff(60);
+        const auto rel20ms = renderSamples(eng, 960);
+        check(rel20ms.rmsL > 0.04, "Mono-4 release after overlapping keys must preserve full release tail");
+
+        // Gate-mode VCA (P_VCA_ENV_DEPTH = 0, P_ENV1_R = 0): note-off must decay smoothly over ~14 ms tau
+        eng.reset();
+        p = Dm12Program::initProgram();
+        p.set(P_VCA_ENV_DEPTH, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 0);
+        p.set(P_ENV1_R, 0);
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        const auto gateHold = renderSamples(eng, 2400);
+        eng.noteOff(60);
+        const auto gateRel5ms = renderSamples(eng, 240);
+        check(gateRel5ms.rmsL > gateHold.rmsL * 0.35 && gateRel5ms.rmsL < gateHold.rmsL * 0.95,
+              "Gate-mode VCA release must decay smoothly via analog RC instead of chopping in 1 chunk");
+        (void)renderSamples(eng, 12000);
+        check(eng.activeVoiceCount() == 0, "Gate-mode VCA voice must reach clean idle after RC tail");
+
+        // Mono-Unison overlapping finger + Sustain Pedal (CC 64) parity with OpenAM-01
+        eng.reset();
+        p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_MONO4);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_ENV1_R, 20);
+        eng.loadProgram(p);
+        eng.setSustainPedal(true);
+        eng.noteOn(60, 0.9f);
+        (void)renderSamples(eng, 1024);
+        eng.noteOn(64, 0.9f);
+        (void)renderSamples(eng, 1024);
+        eng.noteOff(64); // C4 (60) is still physically held -> must recover to 60 and stay gated when pedal lifts!
+        (void)renderSamples(eng, 1024);
+        eng.setSustainPedal(false);
+        const auto afterPedalUp = renderSamples(eng, 8192);
+        check(eng.activeVoiceCount() == 4 && afterPedalUp.rmsL > 0.08,
+              "Mono-Unison must remain gated on physically held finger after sustain pedal release");
+        eng.noteOff(60);
+        (void)renderSamples(eng, 24000);
+        check(eng.activeVoiceCount() == 0, "Mono-Unison must fade to idle after releasing final held finger");
+
+        // OpenAM-01 multi-card Unison gain authority: 4-voice Mono Unison must deliver stronger RMS weight than 1-voice Mono
+        auto measureSteadyRms = [&](uint8_t mode) {
+            Dm12Engine e;
+            e.prepare(48000.0, 128);
+            auto pr = Dm12Program::initProgram();
+            pr.set(P_POLY_MODE, mode);
+            pr.set(P_UNISON_DETUNE, 55);
+            pr.set(P_ENV1_A, 0);
+            pr.set(P_ENV1_S, 255);
+            e.loadProgram(pr);
+            e.noteOn(48, 0.9f);
+            const auto st = renderSamples(e, 24000);
+            return 0.5 * (st.rmsL + st.rmsR);
+        };
+        const double rmsMono1 = measureSteadyRms(POLY_MONO);
+        const double rmsMono4 = measureSteadyRms(POLY_MONO4);
+        check(rmsMono4 > rmsMono1 * 1.25,
+              "4-voice Mono Unison must have noticeably greater analog multi-card weight than 1-voice Mono");
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1971,6 +2236,7 @@ int main(int argc, char **argv)
     testDspRegressions();
     testParityAndAnalogRefinements();
     testPass1DspFixes();
+    testSmoothReleaseTailsScopeAndQuietPresets();
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);

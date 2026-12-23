@@ -643,6 +643,63 @@ void testStuckNotes(const juce::File &tmpDir)
     }
 }
 
+void testUnisonAndBankStepping(const juce::File &tmpDir)
+{
+    auto proc = initPatchProcessor(tmpDir, 64);
+
+    // 1. Classic Analog bank (slots 100..127 blank padding) must wrap slot 99 -> slot 0 on stepProgram(+1)
+    int classicBank = -1;
+    for (int b = 0; b < proc->getNumBanks(); ++b) {
+        if (proc->getBankName(b).containsIgnoreCase("Classic Analog")) {
+            classicBank = b;
+            break;
+        }
+    }
+    check(classicBank >= 0, "Bundled Classic Analog bank must be present");
+    if (classicBank >= 0) {
+        proc->selectBankAndSlot(classicBank, 99);
+        proc->stepProgram(1);
+        check(proc->getCurrentSlotIndex() == 0, "stepProgram(+1) from slot 99 must skip blank slots 100..127 to slot 0");
+        proc->stepProgram(-1);
+        check(proc->getCurrentSlotIndex() == 99, "stepProgram(-1) from slot 0 must skip blank slots 100..127 to slot 99");
+    }
+
+    // 2. Mono-Unison 8 voices while note held must keep all 8 voices active without dropping to 6
+    proc->loadInitPatch();
+    proc->setUnisonPolyFromUi(false);
+    proc->setUnisonVoicesFromUi(8);
+    proc->setUnisonActiveFromUi(true);
+    play(*proc, {{0, on(60)}}, 64, 512);
+    check(proc->getTelemetrySnapshot().activeVoiceCount == 8,
+          "Mono-Unison 8 voices must run all 8 active voices (got " + juce::String(proc->getTelemetrySnapshot().activeVoiceCount) + ")");
+
+    // Resize live from 8 -> 10 voices while held, then release cleanly
+    proc->beginUnisonVoicesGesture();
+    proc->setUnisonVoicesDuringGesture(10);
+    proc->endUnisonVoicesGesture();
+    play(*proc, {}, 64, 512);
+    check(proc->getTelemetrySnapshot().activeVoiceCount == 10,
+          "Mono-Unison live resize 8->10 must keep 10 voices active (got " + juce::String(proc->getTelemetrySnapshot().activeVoiceCount) + ")");
+
+    // 3. State serialization & Undo/Redo round-trip of 10-voice Mono-Unison + Analog Full model
+    proc->cycleAnalogUnisonModelFromUi(); // 1 -> 2 (Analog Full)
+    check(proc->getAnalogUnisonModel() == 2, "Analog unison model must cycle to 2 (Full)");
+
+    juce::MemoryBlock stateBlob;
+    proc->getStateInformation(stateBlob);
+
+    auto restored = initPatchProcessor(tmpDir, 64);
+    restored->setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    check(restored->isUnisonActive(), "Restored processor must preserve Unison Active");
+    check(!restored->isUnisonPoly(), "Restored processor must preserve Mono Unison mode");
+    check(restored->getUnisonVoices() == 10 && restored->getActiveUnisonVoiceCount() == 10,
+          "Restored processor must preserve 10 Unison Voices");
+    check(restored->getAnalogUnisonModel() == 2, "Restored processor must preserve Analog Full model");
+
+    play(*proc, {{0, off(60)}}, 64, 4800);
+    checkSilent(*proc, 64, "Mono-Unison 10 voices release");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -659,6 +716,7 @@ int main()
     testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(tmpDir);
     testLastSessionState(tmpDir);
     testStuckNotes(tmpDir);
+    testUnisonAndBankStepping(tmpDir);
 
     tmpDir.deleteRecursively();
 

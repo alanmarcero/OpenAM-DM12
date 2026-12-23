@@ -16,11 +16,15 @@ constexpr int MAX_CHORD_NOTES = 12;
 constexpr int MAX_ARP_NOTES = 128;
 constexpr int NUM_ARP_PATTERNS = 32;
 constexpr int MAX_ARP_PATTERN_STEPS = 32;
+constexpr int SCOPE_POINTS = 96;
 constexpr uint8_t ARP_GATE_REST = 0;
 constexpr uint8_t ARP_GATE_TIE = 255;
 
 struct Telemetry {
     std::array<float, MAX_VOICES> voiceLevels{};
+    std::array<float, SCOPE_POINTS> scopeWave{};
+    bool scopeActive = false;
+    int effectiveBpm = 120;
     int activeVoiceCount = 0;
     float lfo1Value = 0.0f;
     float lfo2Value = 0.0f;
@@ -320,7 +324,12 @@ private:
         float dispVcaGain = 1.0f;
 
         float stealFade = 1.0f;
+        float gateEnv = 0.0f;
         float lastLevel = 0.0f;
+        float lastSampleL = 0.0f;
+        float lastSampleR = 0.0f;
+        float declickL = 0.0f;
+        float declickR = 0.0f;
 
         // Per-sample linear smoothing state across control chunks
         bool smoothInit = false;
@@ -397,7 +406,9 @@ private:
     float effectiveMpeBend(const Voice &v) const noexcept;
     const ArpPattern *activeArpPattern(int patternIdx) const noexcept;
 
+    void initControlSequencerStep() noexcept;
     void advanceControlSequencer(float dt);
+    void updateScopeSnapshot(const float *monoBuf, int numSamples, int activeVoices) noexcept;
     void advanceArpeggiator(float dt, int sampleOffsetInBlock);
     void rebuildArpHeldFromPhysicalKeys();
     void rebuildArpSequence();
@@ -551,6 +562,9 @@ private:
     int blockSampleOffset_ = 0;
 
     Telemetry telemetry_{};
+    std::array<float, 1024> scopeRing_{};
+    int scopeWritePos_ = 0;
+    int scopeSamplesSinceUpdate_ = 0;
 };
 
 } // namespace dm12
