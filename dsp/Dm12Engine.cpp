@@ -3094,6 +3094,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     float pwPhase = v.osc1Phase - pulseWidth;
                     if (pwPhase < 0.0f) pwPhase += 1.0f;
                     p -= polyBlep(pwPhase, inc1);
+                    p -= (2.0f * pulseWidth - 1.0f);
                     osc1 += p * 0.85f;
                 }
                 if (osc1SawEn && osc1PulseEn) {
