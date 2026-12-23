@@ -498,7 +498,7 @@ void drawHardwareFader(juce::Graphics &g, juce::Rectangle<float> trackArea,
     g.setColour(juce::Colour(0xFF434851).withAlpha(0.45f));
     g.drawRoundedRectangle(slotRect, 2.0f, 0.7f);
 
-    // 3D Concave-top matte-black Behringer fader cap with bright white center bar
+    // 3D Concave-top matte-black fader cap with bright white center bar
     const float clamped = std::clamp(norm01, 0.0f, 1.0f);
     const float capCy = bot - clamped * span;
     const float capW = compactTicks ? 19.5f : 21.0f;

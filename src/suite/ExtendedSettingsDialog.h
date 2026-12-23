@@ -874,7 +874,7 @@ private:
             "- TAP/HOLD button: short click = Tap Tempo; Shift-click, right-click, or long-press (>450 ms) = toggle Arp Hold.\n"
             "- Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z (or Ctrl+Y): Coalesced Undo / Redo across all edits.\n"
             "- A / B / A>B in the top toolbar: Dual-slot A/B comparison (alongside hardware COMPARE Edited vs Stored).\n"
-            "- Drag & Drop Behringer DeepMind 12 .syx / .zip banks or Scala .scl / .kbm / .tun microtuning files onto the window.\n"
+            "- Drag & Drop DeepMind 12 .syx / .zip banks or Scala .scl / .kbm / .tun microtuning files onto the window.\n"
             "- Drag WAV or MID in the top toolbar straight onto your DAW timeline.\n"
             "- Esc or PANIC button: Close modal or silence all sounding notes immediately.\n"
             "- OpenAM-DM12 models the dry 36-voice analog synth path; SysEx FX bytes 165..222 are preserved losslessly.\n",

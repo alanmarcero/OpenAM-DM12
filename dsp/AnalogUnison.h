@@ -44,12 +44,12 @@ struct Transition {
     }
 };
 
-// Keep the root in the middle for 3+ voices, and oppose L/R for 2-voice stacks
-// while Body keeps the fundamental centered.
+// Keep the root in the middle for 3+ voices, and oppose L/R at equal 0.500 mean
+// pan^2 power for 2-voice stacks while Body keeps the fundamental centered.
 inline float pan(int slot, int count)
 {
     if (count == 2)
-        return slot == 0 ? -1.0f : 1.0f;
+        return slot == 0 ? -0.70710678f : 0.70710678f;
     const int pairs = (count - 1) / 2;
     if (slot == 0 || slot > pairs * 2)
         return 0.0f;
@@ -63,7 +63,7 @@ inline float pan(int slot, int count)
 inline float centerShare(float count, float body)
 {
     const float sides = count - 1.0f;
-    const float maximum = std::max(0.9f, sides / (sides + 0.65f * 0.65f));
+    const float maximum = std::max(0.965f, sides / (sides + 0.35f * 0.35f));
     return (1.0f - body) / count + body * maximum;
 }
 

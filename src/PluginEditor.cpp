@@ -2083,6 +2083,7 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
             }
         }
         // 1b. Hardware Buttons (TapHold right-click without Alt toggles Hold per Phase 1.3; Alt-click opens menu)
+        bool hitUniAnalogMenu = (!keyboardVisible_ && compactUniAnalogRect().contains(p));
         for (const auto &b : buttons_) {
             if (!keyboardVisible_ && isLowerDeckButton(b.action)) {
                 continue;
@@ -2107,12 +2108,68 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
                     showParamContextMenu(OpenAmDm12Processor::kUnisonPolyId, e.getScreenPosition());
                     return;
                 }
+                if (b.action == BtnAction::UnisonAnalog) {
+                    hitUniAnalogMenu = true;
+                    break;
+                }
                 const int off = paramOffsetForButton(b.action);
                 if (off >= 0) {
                     showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(off), e.getScreenPosition());
                 }
                 return;
             }
+        }
+        if (hitUniAnalogMenu) {
+            const auto ext = processor_.getExtendedSettings();
+            juce::PopupMenu m;
+            m.addSectionHeader("Analog Unison Model");
+            m.addItem(1, "Analog (60% detune - Default)", true, ext.rt.unisonModel == 1);
+            m.addItem(2, "Analog (100% full detune)", true, ext.rt.unisonModel == 2);
+            m.addItem(3, "Classic (digital)", true, ext.rt.unisonModel == 0);
+            m.addSeparator();
+            m.addSectionHeader("Fundamental Body Anchor");
+            m.addItem(10, "100% (Full bass lock)", true, ext.rt.unisonBody >= 0.90f);
+            m.addItem(11, "75%", true, ext.rt.unisonBody >= 0.65f && ext.rt.unisonBody < 0.90f);
+            m.addItem(12, "50%", true, ext.rt.unisonBody >= 0.40f && ext.rt.unisonBody < 0.65f);
+            m.addItem(13, "25%", true, ext.rt.unisonBody > 0.05f && ext.rt.unisonBody < 0.40f);
+            m.addItem(14, "0% (Off)", true, ext.rt.unisonBody <= 0.05f);
+            m.addSeparator();
+            m.addSectionHeader("Analog Card Trim & Drift");
+            m.addItem(20, "100% (Calibrated vintage)", true, ext.rt.unisonVintage >= 0.75f);
+            m.addItem(21, "50%", true, ext.rt.unisonVintage > 0.15f && ext.rt.unisonVintage < 0.75f);
+            m.addItem(22, "0% (Clean)", true, ext.rt.unisonVintage <= 0.15f);
+            const auto sp = e.getScreenPosition();
+            juce::Component::SafePointer<OpenAmDm12Editor> safeThis(this);
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({sp.x, sp.y, 1, 1}),
+                            [safeThis](int choice) {
+                if (safeThis == nullptr || choice == 0) {
+                    return;
+                }
+                auto &ed = *safeThis;
+                auto cur = ed.processor_.getExtendedSettings();
+                switch (choice) {
+                    case 1:  cur.rt.unisonModel = 1; break;
+                    case 2:  cur.rt.unisonModel = 2; break;
+                    case 3:  cur.rt.unisonModel = 0; break;
+                    case 10: cur.rt.unisonBody = 1.0f; break;
+                    case 11: cur.rt.unisonBody = 0.75f; break;
+                    case 12: cur.rt.unisonBody = 0.50f; break;
+                    case 13: cur.rt.unisonBody = 0.25f; break;
+                    case 14: cur.rt.unisonBody = 0.0f; break;
+                    case 20: cur.rt.unisonVintage = 1.0f; break;
+                    case 21: cur.rt.unisonVintage = 0.5f; break;
+                    case 22: cur.rt.unisonVintage = 0.0f; break;
+                    default: break;
+                }
+                ed.processor_.applyExtendedSettings(cur, true);
+                if (cur.rt.unisonModel > 0 && ed.processor_.isUnisonActive()
+                    && ed.processor_.getRawParam(dm12::P_OSC_KEY_RESET) != 0
+                    && !ed.processor_.midiCc().isLocked(dm12::paramMeta(dm12::P_OSC_KEY_RESET).id)) {
+                    ed.processor_.setRawParamFromUi(dm12::P_OSC_KEY_RESET, 0, true);
+                }
+                ed.panelCanvas_->repaint();
+            });
+            return;
         }
         if (!keyboardVisible_) {
             if (compactUniOnRect().contains(p)) {

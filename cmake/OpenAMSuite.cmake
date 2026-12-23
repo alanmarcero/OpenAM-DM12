@@ -8,7 +8,7 @@
 
 option(OPENAM_BUILD_CLAP "Build CLAP plugin format via clap-juce-extensions" ON)
 set(OPENAM_CLAP_DIR "" CACHE PATH "Local path to clap-juce-extensions checkout")
-set(OPENAM_ASIO_SDK_DIR "" CACHE PATH "Optional Steinberg ASIO SDK root directory (Windows)")
+set(OPENAM_ASIO_SDK_DIR "" CACHE PATH "Optional ASIO SDK root directory (Windows)")
 option(OPENAM_ENABLE_JACK "Enable Linux JACK audio driver when libjack is available" ON)
 
 function(openam_configure_audio_drivers TARGET_NAME)

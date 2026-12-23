@@ -278,6 +278,75 @@ void testAnalogUnison()
         check(minAttackDb > -4.0,
               "Staccato unison attack drop too deep for mode " + std::to_string(mode) + ": " + std::to_string(minAttackDb) + " dB");
     }
+
+    // 2-voice stereo pan power law (mean(pan^2) == 0.500), Poly LFO PWM card decorrelation,
+    // and Fingered portamento staccato attack screening
+    {
+        const float p0 = openam_unison::pan(0, 2);
+        const float p1 = openam_unison::pan(1, 2);
+        check(std::abs(0.5f * (p0 * p0 + p1 * p1) - 0.5f) < 1e-5f,
+              "2-voice Analog Unison pan must maintain 0.500 mean squared stereo power");
+
+        Dm12Engine pwmEng;
+        pwmEng.prepare(48000.0, 128);
+        auto pwmProg = Dm12Program::initProgram();
+        pwmProg.set(P_POLY_MODE, POLY_UNI2);
+        pwmProg.set(P_OSC1_SAW_EN, 0);
+        pwmProg.set(P_OSC1_PULSE_EN, 1);
+        pwmProg.set(P_OSC1_PWM_SRC, 1); // LFO 1
+        pwmProg.set(P_OSC1_PWM_DEPTH, 220);
+        pwmProg.set(P_OSC2_LEVEL, 0);
+        pwmProg.set(P_LFO1_RATE, 145);
+        pwmProg.set(P_LFO1_KEY_SYNC, 0);
+        pwmProg.set(P_LFO1_MONO_MODE, 0); // Poly free-running per card
+        pwmProg.set(P_UNISON_DETUNE, 0);
+        pwmProg.set(P_VOICE_DRIFT, 0);
+        pwmProg.set(P_VCA_PAN_SPREAD, 255);
+        pwmProg.set(P_VCF_FREQ, 235);
+        pwmProg.set(P_ENV1_A, 0);
+        pwmProg.set(P_ENV1_S, 255);
+        pwmEng.loadProgram(pwmProg);
+        pwmEng.noteOn(60, 0.9f);
+        const auto stPwm = renderSamples(pwmEng, 24000);
+        std::vector<float> monoPwm;
+        renderMonoSum(pwmEng, 72000, monoPwm);
+        check(stPwm.allFinite && stPwm.diffRms > 0.015,
+              "Poly LFO PWM across unison cards must run at decorrelated phases (diffRms=" + std::to_string(stPwm.diffRms) + ")");
+        check(unison_test::dipDb(monoPwm, 261.625565) > -7.0,
+              "Poly LFO PWM unison mono fold must retain steady fundamental without phase dropouts");
+
+        Dm12Engine fngEng;
+        fngEng.prepare(48000.0, 128);
+        auto fngProg = Dm12Program::initProgram();
+        fngProg.set(P_POLY_MODE, POLY_UNI4);
+        fngProg.set(P_OSC1_SAW_EN, 1);
+        fngProg.set(P_OSC2_LEVEL, 235);
+        fngProg.set(P_OSC2_PITCH, 128);
+        fngProg.set(P_PORTA_MODE, 5); // Fingered Exp
+        fngProg.set(P_PORTA_TIME, 55);
+        fngProg.set(P_UNISON_DETUNE, 55);
+        fngProg.set(P_VCF_FREQ, 230);
+        fngProg.set(P_ENV1_A, 0);
+        fngProg.set(P_ENV1_S, 255);
+        fngProg.set(P_ENV1_R, 25);
+        fngEng.loadProgram(fngProg);
+        std::vector<double> fngHits;
+        for (int hit = 0; hit < 16; ++hit) {
+            fngEng.noteOn(48 + (hit % 3) * 2, 0.9f);
+            std::vector<float> atk;
+            renderMonoSum(fngEng, 2400, atk);
+            double s2 = 0.0;
+            for (float x : atk) s2 += static_cast<double>(x) * x;
+            fngHits.push_back(std::sqrt(s2 / atk.size()));
+            fngEng.noteOff(48 + (hit % 3) * 2);
+            std::vector<float> gap;
+            renderMonoSum(fngEng, 1200 + (hit * 389) % 1700, gap);
+        }
+        std::sort(fngHits.begin(), fngHits.end());
+        const double fngMinDb = 20.0 * std::log10(fngHits.front() / std::max(1e-9, fngHits[fngHits.size() / 2]));
+        check(fngMinDb > -4.0,
+              "Fingered portamento staccato unison must screen attack phases (minAttackDb=" + std::to_string(fngMinDb) + ")");
+    }
 }
 
 void test36VoicePolyphonyAndUnison()
@@ -1788,7 +1857,14 @@ void testRenderRealSyxBank(const std::string &path)
     int silentCount = 0;
     int defaultProgCount = 0;
     int unexpectedSilentCount = 0;
+    int badKeyResetUnisonCount = 0;
     for (size_t i = 0; i < bank.size(); ++i) {
+        const uint8_t polyMode = bank[i].get(P_POLY_MODE);
+        const bool isPresetUnison = (polyMode >= POLY_UNI2 && polyMode <= POLY_UNI12)
+                                 || (polyMode >= POLY_MONO2 && polyMode <= POLY_MONO6);
+        if (isPresetUnison && bank[i].get(P_OSC_KEY_RESET) != 0) {
+            ++badKeyResetUnisonCount;
+        }
         eng.reset();
         eng.loadProgram(bank[i]);
         eng.noteOn(60, 0.9f);
@@ -1814,7 +1890,7 @@ void testRenderRealSyxBank(const std::string &path)
             ++audibleCount;
         } else {
             ++silentCount;
-            // Behringer Synth Wizards slot 24 'LEON?' has zero osc/noise and 2-pole VCF RES=228 (< self-osc threshold);
+            // Synth Wizards slot 24 'LEON?' has zero osc/noise and 2-pole VCF RES=228 (< self-osc threshold);
             // AA1 Classic Analog pads 100 patches out to 128 slots with 28 blank-named osc-less trailing slots.
             const bool isOscLess = bank[i].get(P_OSC1_SAW_EN) == 0 && bank[i].get(P_OSC1_PULSE_EN) == 0
                 && bank[i].get(P_OSC2_LEVEL) == 0 && bank[i].get(P_NOISE_LEVEL) == 0;
@@ -1830,6 +1906,51 @@ void testRenderRealSyxBank(const std::string &path)
     }
     check(nonFiniteCount == 0, path + ": every preset must produce 100% finite audio (bad=" + std::to_string(nonFiniteCount) + ")");
     check(unexpectedSilentCount == 0, path + ": unexpected silent preset slots found (count=" + std::to_string(unexpectedSilentCount) + ")");
+    check(badKeyResetUnisonCount == 0, path + ": multi-voice unison presets must not hard-reset osc phase to 0 (bad=" + std::to_string(badKeyResetUnisonCount) + ")");
+
+    for (size_t i = 0; i < bank.size(); ++i) {
+        const std::string nm = bank[i].name();
+        if (nm != "BA 01A 2-03 Uni" && nm != "LD 01A 3-01 Uni" && nm != "PD JP08 33 2Sw"
+            && nm != "Reese Unison 6" && nm != "Titan Unison 12"
+            && nm != "JX Polysynth 1" && nm != "3 VCO Bass" && nm != "Crockett's BASS"
+            && nm != "Juno Pad" && nm != "Warm PWM Pad") {
+            continue;
+        }
+        Dm12Program p = bank[i];
+        p.set(P_ARP_ON, 0);
+        p.set(P_BASS_BOOST, 0);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VCF_LFO_DEPTH, 0);
+        p.set(P_VCF_FREQ, 225);
+        const bool osc1On = p.get(P_OSC1_SAW_EN) != 0 || p.get(P_OSC1_PULSE_EN) != 0;
+        const int rangeByte = osc1On ? p.get(P_OSC1_RANGE) : p.get(P_OSC2_RANGE);
+        const int rangeSt = (rangeByte == 0) ? -12 : ((rangeByte == 2) ? 12 : 0);
+        const int testNote = 60;
+        const double f0 = 440.0 * std::exp2((static_cast<double>(testNote + rangeSt + p.transposeSemitones()) - 69.0) / 12.0);
+        auto measurePresetDip = [&](const Dm12Program &prog) {
+            eng.reset();
+            eng.loadProgram(prog);
+            eng.noteOn(testNote, 0.9f);
+            std::vector<float> l(128), r(128), mono;
+            mono.reserve(96000);
+            for (int b = 0; b < 750; ++b) {
+                eng.render(l.data(), r.data(), 128);
+                for (int k = 0; k < 128; ++k) {
+                    mono.push_back(0.5f * (l[static_cast<size_t>(k)] + r[static_cast<size_t>(k)]));
+                }
+            }
+            return unison_test::dipDb(mono, f0);
+        };
+        Dm12Program pSingle = p;
+        pSingle.set(P_POLY_MODE, POLY_MONO);
+        const double singleDip = measurePresetDip(pSingle);
+        const double dip = measurePresetDip(p);
+        const double floorDb = std::min(-7.5, singleDip - 4.0);
+        check(dip > floorDb, path + " '" + nm + "' Analog Unison fundamental dip too deep: "
+              + std::to_string(dip) + " dB (1-voice=" + std::to_string(singleDip) + " dB)");
+    }
     std::cout << "  OK Audio Render: " << path << " (" << audibleCount << "/" << bank.size()
               << " audible on triad, defaultNamed=" << defaultProgCount
               << ", silent=" << silentCount << ", nonFinite=" << nonFiniteCount << ")\n";

@@ -694,6 +694,8 @@ std::vector<LcdMenuItem> Dm12LcdState::getMenuItemsForCurrentPage() const
                 {"PRIORITY",    dm12::P_VOICE_PRIORITY, 0},
                 {"ENV TRIG",    dm12::P_ENV_TRIG_MODE, 0},
                 {"UNI DETUNE",  dm12::P_UNISON_DETUNE, 0},
+                {"PAN SPREAD",  dm12::P_VCA_PAN_SPREAD, 0},
+                {"KEY RESET",   dm12::P_OSC_KEY_RESET, 0},
                 {"VOICE DRFT",  dm12::P_VOICE_DRIFT, 0},
                 {"PARAM DRFT",  dm12::P_PARAM_DRIFT, 0},
                 {"DRIFT RATE",  dm12::P_DRIFT_RATE, 0},

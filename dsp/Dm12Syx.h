@@ -12,9 +12,9 @@ namespace dm12 {
 
 constexpr uint8_t SYX_START = 0xF0;
 constexpr uint8_t SYX_END = 0xF7;
-constexpr uint8_t SYX_BEHRINGER_ID0 = 0x00;
-constexpr uint8_t SYX_BEHRINGER_ID1 = 0x20;
-constexpr uint8_t SYX_BEHRINGER_ID2 = 0x32;
+constexpr uint8_t SYX_MFR_ID0 = 0x00;
+constexpr uint8_t SYX_MFR_ID1 = 0x20;
+constexpr uint8_t SYX_MFR_ID2 = 0x32;
 constexpr uint8_t SYX_DM12_MODEL = 0x20;
 
 constexpr uint8_t SYX_CMD_PROGRAM_DUMP = 0x02;
@@ -26,7 +26,7 @@ constexpr uint8_t SYX_PROTO_V7 = 0x07;
 constexpr size_t SYX_V6_PACKED_BYTES = 278; // 34*8 + 6 -> 243 bytes (first 242 used)
 constexpr size_t SYX_V7_PACKED_BYTES = 280; // 35*8     -> 245 bytes (0..241 params, 242..244 pad)
 
-// 7-to-8-bit ("Packed MS bit") codec used by Behringer DeepMind 12.
+// 7-to-8-bit ("Packed MS bit") codec used by DeepMind 12 SysEx dumps.
 // Every 8-byte MIDI group [M, d0..d6] unpacks to 7 raw bytes: raw[i] = d[i] | (((M >> i) & 1) << 7).
 std::vector<uint8_t> pack7Bit(const uint8_t *raw, size_t rawLen);
 bool unpack7Bit(const uint8_t *packed, size_t packedLen, std::vector<uint8_t> &rawOut);

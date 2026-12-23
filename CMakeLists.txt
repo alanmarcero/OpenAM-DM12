@@ -51,8 +51,8 @@ if(OPENAMDM12_BUILD_TESTS)
     set(OPENAMDM12_BUNDLED_BANKS
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/Alan_M_DM12_Bank_A.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx"
-        "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Synth_Wizards.syx"
-        "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Retro_Electro.syx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/DM12_Synth_Wizards.syx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/DM12_Retro_Electro.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/AA1_DM12_Classic_Analog.syx"
     )
     add_test(NAME dm12_sysex_tests
@@ -65,7 +65,7 @@ option(OPENAMDM12_BUILD_PLUGIN "Build JUCE 8 VST3 / AU / LV2 / CLAP / Standalone
 if(OPENAMDM12_BUILD_PLUGIN)
     option(OPENAMDM12_BUILD_CLAP "Build CLAP plugin format via clap-juce-extensions" ON)
     set(OPENAMDM12_CLAP_DIR "" CACHE PATH "Path to local clap-juce-extensions checkout (empty: FetchContent)")
-    set(OPENAMDM12_ASIO_SDK_DIR "" CACHE PATH "Optional Steinberg ASIO SDK root directory (Windows)")
+    set(OPENAMDM12_ASIO_SDK_DIR "" CACHE PATH "Optional ASIO SDK root directory (Windows)")
 
     set(OPENAM_BUILD_CLAP "${OPENAMDM12_BUILD_CLAP}" CACHE BOOL "" FORCE)
     if(OPENAMDM12_CLAP_DIR)
@@ -127,8 +127,8 @@ if(OPENAMDM12_BUILD_PLUGIN)
         fonts/OFL-JetBrainsMono.txt
         presets/Alan_M_DM12_Bank_A.syx
         presets/OpenAM_DM12_Factory.syx
-        presets/Behringer_Synth_Wizards.syx
-        presets/Behringer_Retro_Electro.syx
+        presets/DM12_Synth_Wizards.syx
+        presets/DM12_Retro_Electro.syx
         presets/AA1_DM12_Classic_Analog.syx)
 
     set(OPENAMDM12_PLUGIN_SOURCES

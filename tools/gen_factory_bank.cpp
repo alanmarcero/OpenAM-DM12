@@ -83,7 +83,7 @@ std::vector<Dm12Program> buildFactoryBank()
         {"Analog Horizon",   128, 52, 92, 136, 168, 148, 84,  POLY_UNI4, 72, 232, 24, 0},
         {"Silk Choir 36",    156, 76, 62, 128, 158, 178, 142, POLY_UNI3, 58, 220, 48, 1},
         {"Warm Tape Pad",    118, 28, 54, 115, 144, 96,  42,  POLY_UNI2, 62, 185, 34, 0},
-        {"Nordic Mist",      162, 66, 78, 150, 175, 140, 168, POLY_UNI3, 74, 236, 22, 1},
+        {"Arctic Mist",      162, 66, 78, 150, 175, 140, 168, POLY_UNI3, 74, 236, 22, 1},
         {"Rosewood Warmth",  134, 38, 64, 108, 140, 118, 72,  POLY_36,   28, 196, 44, 0},
         {"Silver Cloud",     182, 48, 46, 122, 164, 156, 150, POLY_UNI2, 50, 212, 38, 1},
         {"Deep Sea Swell",   98,  92, 134, 160, 180, 124, 110, POLY_UNI4, 80, 240, 18, 0},
@@ -188,7 +188,7 @@ std::vector<Dm12Program> buildFactoryBank()
     const BassDef basses[16] = {
         {"Sub Punch Bass",   82,  44, 148, 82,  36, 0,   0, 24,  POLY_MONO,  0,  22, 1},
         {"Acid 303 Squelch", 74,  188, 176, 76, 18, 128, 0, 120, POLY_MONO,  0,  46, 1},
-        {"Moog Ladder Bass", 90,  78, 156, 94,  52, 0,   0, 0,   POLY_MONO2, 44, 34, 1},
+        {"Ladder Sub Bass",  90,  78, 156, 94,  52, 0,   0, 0,   POLY_MONO2, 44, 34, 1},
         {"Reese Unison 6",   116, 62, 84,  120, 176, 130, 0, 110, POLY_MONO6, 128, 42, 1},
         {"FM ToneMod Bass",  102, 54, 142, 72,  24, 199, 0, 210, POLY_MONO,  0,  14, 1},
         {"Sync Growl Bass",  126, 92, 150, 88,  64, 184, 1, 90,  POLY_MONO2, 52, 28, 1},
@@ -227,7 +227,7 @@ std::vector<Dm12Program> buildFactoryBank()
         p.set(P_PORTA_TIME, d.porta);
         p.set(P_PORTA_MODE, 1); // Fingered
         p.set(P_VCA_PAN_SPREAD, (d.poly == POLY_MONO) ? 128 : 162);
-        p.set(P_OSC_KEY_RESET, 1);
+        p.set(P_OSC_KEY_RESET, (d.poly == POLY_MONO) ? 1 : 0);
         setEnv(p, 0, 1, 96, 180, 34, 150, 186, 128, 175);
         setEnv(p, 1, 1, d.d2, d.s2, 38, 160, 198, 128, 180);
         if (i == 12) { // Wobble LFO -> VCF
