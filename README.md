@@ -1,8 +1,6 @@
 # OpenAM-DM12
 
-Clean-room 36-voice JUCE 8 analog-modeled polyphonic synthesizer plugin (**VST3, CLAP, AU on macOS, LV2 on Linux, and Low-Latency Standalone**) modeled on the Behringer DeepMind 12 architecture. It comes pre-loaded with 4 banks (512 slots: `Alan M Bank A`, `OpenAM-DM12 Factory`, plus the two official Behringer DeepMind sound banks, `Synth Wizards` and `Retro Electro`) and loads any DeepMind 12 `.syx` bank or `.zip` archive directly with bit-exact parameter and SysEx compatibility.
-
-Unofficial project: not made, endorsed, or supported by Behringer or Music Tribe.
+Clean-room 36-voice JUCE 8 analog-modeled polyphonic synthesizer plugin (**VST3, CLAP, AU on macOS, LV2 on Linux, and Low-Latency Standalone**) modeled on the DeepMind 12 architecture. It comes pre-loaded with 5 banks (640 slots: `Alan M Bank A`, `OpenAM-DM12 Factory`, `DM12 Synth Wizards`, `DM12 Retro Electro`, and `AA1 DM12 Classic Analog`) and loads any DeepMind 12 `.syx` bank or `.zip` archive directly with bit-exact parameter and SysEx compatibility.
 
 ![OpenAM-DM12 front panel](docs/screenshots/preview.png)
 
@@ -10,8 +8,8 @@ Unofficial project: not made, endorsed, or supported by Behringer or Music Tribe
 
 ## Features
 
-- **36-voice pre-allocated voice pool** (3x the hardware's 12 voices) supporting `POLY-36`, `UNISON 2/3/4/6/12` with full polyphony across all 36 voices (e.g. 18-note Unison-2, 12-note Unison-3, 6-note Unison-6, 3-note Unison-12), `MONO`, `MONO 2/3/4/6`, `POLY-6`, `POLY-8`, `Lowest / Highest / Last` note priority, configurable polyphony cap (`1..36`), selectable voice stealing (`Oldest / Quietest / Lowest / Highest`), stereo `Pan Spread`, per-voice analog component dispersion, and `Voice Drift` / `Param Drift`.
-- In **Extended Settings → Engine / Quality → Unison Model**, choose **Analog (60% detune)** for a tighter stack or **Analog (full detune)** for the full knob range. With oscillator key reset off, Analog lets the DCOs run between notes. From four voices, **Unison Vintage** varies the voices and **Unison Body** steadies the fundamental. **Classic** is the default for new and existing sessions.
+- **36-voice pre-allocated voice pool** (3x the hardware's 12 voices) supporting `POLY-36`, `UNISON 2/3/4/6/12` with full polyphony across all 36 voices, `MONO`, `MONO 2/3/4/6`, `POLY-6`, `POLY-8`, `Lowest / Highest / Last` note priority, configurable polyphony cap (`1..36`), selectable voice stealing (`Oldest / Quietest / Lowest / Highest`), stereo `Pan Spread`, per-voice analog component dispersion, and `Voice Drift` / `Param Drift`.
+- **Dedicated Front-Panel `UNISON` Hardware Module & Analog Unison Engine:** Direct front-panel `[ON/OFF]`, `[POLY]`, and `[ANALOG]` (`Analog 60%` -> `Analog Full` -> `Classic`, plus right-click menu for `Unison Model`, `Body`, and `Vintage`) backlit switches alongside `(VOICES)` (`2..24`), `(DETUNE)` (`0..50 ct`), and `(SPREAD)` (`0..100%`) knobs in both Expanded and Compact Rack views. **Analog (60% detune)** is the default for new instances: free-running DCOs and per-card Poly LFOs advance continuously between notes, composite Fourier phasor screening prevents 180-degree attack phase nulls, **Unison Body** anchors both main and sub-octave fundamentals dead-center via a coupled dual ZDF resonator, and **Unison Vintage** applies calibrated per-card tolerances and continuous pitch wander.
 - **Dual band-limited DCOs + Pink/White Noise:**
   - **OSC 1:** PolyBLEP Sawtooth and variable-width Pulse (independently toggleable and mixable simultaneously), 16'/8'/4' range, PWM modulation (`Manual`, `LFO 1/2`, `VCA/VCF/MOD Env`), Pitch Mod (routing to `OSC1+2` or `OSC1 Only`), Aftertouch/Mod Wheel pitch mod, and optional Key-Down phase reset.
   - **OSC 2:** PolyBLEP symmetric split-pulse **Tone-Modulated Square** (up to 60% half-cycle pulse interrupt), 16'/8'/4' range, `-12..+12` semitone pitch offset, independent level, and **Hard Sync** to OSC 1 with subsample PolyBLEP discontinuity correction.
@@ -21,8 +19,8 @@ Unofficial project: not made, endorsed, or supported by Behringer or Music Tribe
 - **Arpeggiator, 32-Step Control Sequencer, Chord Memory & Sample-Accurate MIDI Out:** 11-mode Arpeggiator (`20..275 BPM` or DAW host tempo sync, 1–6 octaves, Gate, Swing, Hold, Key Sync, Tap Tempo, 32 built-in patterns), interactive 32-step bipolar Control Sequencer with skip steps and slew smoothing, learnable `CHORD` and per-key `POLY CHORD` memory, sample-accurate MIDI Output (without echoing incoming DAW notes), and drag-to-DAW **WAV & MIDI** clip export.
 - **Expression & Microtuning:** Full **MPE** (Lower/Upper Zone, RPN `0,6` MCM, per-note Pitch Bend / CC 74 Slide / Channel & Polyphonic Aftertouch), **MTS-ESP** dynamic runtime client, **Scala (`.scl`/`.kbm`) & AnaMark (`.tun`)** drag-and-drop microtuning, A4 Hz / Fine Cents calibration, and **Scale Lock**.
 - **Studio Workflow Suite:** Docked `SuiteToolbar` + `HoverInfoBar`, 64-step coalesced **Undo / Redo**, Dual-Slot **A/B Compare** alongside hardware `COMPARE`, **8 Assignable Macros** (up to 4 targets each), unified right-click/Alt-click **`Lock Param`**, Wiggle **MIDI CC Learn** with CC badges & XML controller profiles, Musical **Randomize & Mutate**, **Section Copy / Paste / Reset** (including cross-LFO, cross-Env, and SysEx FX block), **Section Focus Zoom**, **Collapsible Compact/Rack Mode**, 3 UI themes (`Original`, `DarkGraphite`, `HighContrast`), Reduced Motion, accessibility metadata, and atomic **Last Session State** recovery.
-- **Dry Analog Path (FX Intentionally Skipped):** The 4 hardware TC Electronic / Klark Teknik FX slots are not modeled in DSP so the plugin focuses purely on the dry 36-voice analog synthesizer path. Raw FX bytes `165..222` are preserved losslessly inside every patch across editing, randomization, mutation, undo/redo, A/B, DAW recall, and `.syx` export; FX modulation destinations (`78..129`) are ignored cleanly without error; and pressing `FX` shows `FX BYPASSED (DRY SYNTH)`.
-- **Low-Latency Standalone Audio:** CoreAudio on macOS, WASAPI / WASAPI Exclusive / DirectSound (+ opt-in Steinberg ASIO) on Windows, and ALSA / JACK on Linux with 32–1024 sample buffer presets, live round-trip latency readout, safe rollback, missing-device startup recovery, WAV recorder, and metronome.
+- **Dry Analog Path (FX Intentionally Skipped):** The 4 hardware digital FX slots are not modeled in DSP so the plugin focuses purely on the dry 36-voice analog synthesizer path. Raw FX bytes `165..222` are preserved losslessly inside every patch across editing, randomization, mutation, undo/redo, A/B, DAW recall, and `.syx` export; FX modulation destinations (`78..129`) are ignored cleanly without error; and pressing `FX` shows `FX BYPASSED (DRY SYNTH)`.
+- **Low-Latency Standalone Audio:** CoreAudio on macOS, WASAPI / WASAPI Exclusive / DirectSound (+ opt-in ASIO) on Windows, and ALSA / JACK on Linux with 32–1024 sample buffer presets, live round-trip latency readout, safe rollback, missing-device startup recovery, WAV recorder, and metronome.
 
 ## Screenshots
 
@@ -40,13 +38,13 @@ Interactive 32-step bipolar Control Sequencer with skip steps and `CURVES` envel
 
 ## Presets, SysEx, and MIDI
 
-- Ships with 4 native `.syx` banks compiled into the binary (see [`presets/README.md`](presets/README.md) for hashes and licensing):
+- Ships with 5 native `.syx` banks compiled into the binary (see [`presets/README.md`](presets/README.md) for hashes and licensing):
   - `Alan M Bank A` (`presets/Alan_M_DM12_Bank_A.syx` — 128 patches authored by Alan Marcero: 64 translated SH-01A + 64 translated JP-08 patches).
   - `OpenAM-DM12 Factory` (`presets/OpenAM_DM12_Factory.syx` — 128 original clean-room patches across Pads, Poly/Brass, Basses, Leads, Arps, Sequences, Stabs, Ambient, Modular, Perc, and SFX).
-  - `Behringer Synth Wizards` (`presets/Behringer_Synth_Wizards.syx` — 128-slot official Behringer sound bank: 69 patches + 59 trailing `Default Program` init slots).
-  - `Behringer Retro Electro` (`presets/Behringer_Retro_Electro.syx` — 128-slot official Behringer sound bank: 64 patches + 64 trailing `Default Program` init slots).
-  - Note: Behringer does not publish the hardware's stock Factory Banks A–H (1,024 presets) on `behringer.com` or inside its desktop app, so those are not bundled.
-- Full bit-exact Behringer DeepMind 12 `.syx` support for both **Protocol v6** (`289`-byte Single Program Dump / `287`-byte Edit Buffer Dump) and **Protocol v7** (`291`-byte Single Program Dump / `289`-byte Edit Buffer Dump, 128-patch `37,248`-byte banks), including zero-allocation real-time MIDI SysEx receive.
+  - `DM12 Synth Wizards` (`presets/DM12_Synth_Wizards.syx` — 128-slot sound bank: 69 patches + 59 trailing `Default Program` init slots).
+  - `DM12 Retro Electro` (`presets/DM12_Retro_Electro.syx` — 128-slot sound bank: 64 patches + 64 trailing `Default Program` init slots).
+  - `AA1 DM12 Classic Analog` (`presets/AA1_DM12_Classic_Analog.syx` — 128-slot Classic Analog soundset: 100 patches + 28 blank padding slots).
+- Full bit-exact DeepMind 12 `.syx` support for both **Protocol v6** (`289`/`291`-byte Single Program Dump / `287`-byte Edit Buffer Dump, including App Data 245-byte payloads) and **Protocol v7** (`291`-byte Single Program Dump / `289`-byte Edit Buffer Dump, 128-patch `37,248`-byte banks), including zero-allocation real-time MIDI SysEx receive.
 - Load any DeepMind 12 `.syx` bank (e.g. a hardware dump of Factory Banks A–H, third-party banks, single program dumps, `.zip` archives) or microtuning file (`.scl`, `.kbm`, `.tun`) by:
   - Clicking **`Import`** right next to the patch selector in the top toolbar,
   - Opening the Patch & Bank Browser (toolbar patch title or LCD `[LIST]`) and clicking **`Import Bank (.syx/.zip)`** at the top of the Banks column (or **`Imp .syx`** next to the export buttons),
@@ -62,16 +60,16 @@ Because OpenAM-DM12 is a clean-room implementation without proprietary firmware 
 
 | Subsystem | Status | Source / notes |
 |---|---|---|
-| 7-to-8-bit SysEx packing, Protocol v6/v7 headers, 242-byte map | Documented and measured | Behringer DeepMind 12 Manual Ch. 17 & 19; verified with 0 byte mismatches across 256 official Behringer `.syx` patches (`Synth Wizards.syx` + `Retro Electro.syx`) and 128 bundled factory patches (384 total). |
-| Firmware runtime Mod Matrix source (`0..24`) & destination (`0..132`) enums | Measured | Verified against all active modulation slots across 256 official Behringer v7 patches. |
-| Signed `int8_t` Pitch Bend Up/Down (`-24..+24`), OSC 2 Pitch (`-12..+12` st), OSC 2 split-pulse Tone Mod (up to 60% half-cycle) | Documented and measured | Behringer DeepMind 12 Manual §8.3.6–§8.3.7 and verified against official v7 `.syx` dumps. |
-| 14-bit NRPN map, 14 Portamento modes, 11 Arp modes, 32-step Ctrl Seq skip-step (`0`) | Documented | Behringer DeepMind 12 Manual Ch. 17; verified in `dm12_engine_tests`. |
-| 36-voice pool, Unison expansion, 1x/2x/4x oversampling, MPE, microtuning, studio workflow suite | Clean-room extension | Expanded from 12 hardware voices to 36 pre-allocated lock-free voices with zero audio-thread allocation. |
+| 7-to-8-bit SysEx packing, Protocol v6/v7 headers, 242/245-byte map | Documented and measured | DeepMind 12 Manual Ch. 17 & 19; verified with 0 byte mismatches across all 640 bundled `.syx` patches. |
+| Firmware runtime Mod Matrix source (`0..24`) & destination (`0..132`) enums | Measured | Verified against all active modulation slots across bundled v6/v7 `.syx` patches. |
+| Signed `int8_t` Pitch Bend Up/Down (`-24..+24`), OSC 2 Pitch (`-12..+12` st), OSC 2 split-pulse Tone Mod (up to 60% half-cycle) | Documented and measured | DeepMind 12 Manual §8.3.6–§8.3.7 and verified against v6/v7 `.syx` dumps. |
+| 14-bit NRPN map, 14 Portamento modes, 11 Arp modes, 32-step Ctrl Seq skip-step (`0`) | Documented | DeepMind 12 Manual Ch. 17; verified in `dm12_engine_tests`. |
+| 36-voice pool, Analog Unison (`2..24` voices), 1x/2x/4x oversampling, MPE, microtuning, studio workflow suite | Clean-room extension | Expanded from 12 hardware voices to 36 pre-allocated lock-free voices with zero audio-thread allocation. |
 | Shared 4-pole OTA-cascade ZDF VCF (`24 dB` / `12 dB` tap) & VCA saturation | Estimated (clean-room) | Per-stage implicit `tanh` OTA integrators with shared 2-pole tap (smooth crossfade) and VCA soft saturation, calibrated for self-oscillation and 1:1 keyboard tracking. |
-| Envelope time ranges (`0.5 ms–32 s` A/D, `1 ms–32 s` R) & LFO rate/delay (`0.041–65.4 Hz`, up to `1280 Hz` modulated; `0–6.59 s` delay) | Documented / measured | LFO rate/delay ranges from Behringer DeepMind 12 User Manual; envelope sub-ms min AD and 32 s max A/R from *Sound On Sound* (Dec 2016) hardware measurement. |
-| Envelope curve warp, sustain slope & 32 preset arp patterns (+ 32 independent User slots) | Estimated (clean-room) | Smooth rational concave-to-convex curve warp and quadratic exponential sustain slope; 1–32 step velocity/gate/rest/tie arp pattern model per manual (factory Preset 1–32 step grids are not published in the manual). |
-| Voice/Param drift waveforms & Bass Boost low-shelf (`+6 dB @ 110 Hz`) | Estimated | Calibrated by ear and automated spectral assertions in `dm12_engine_tests`. |
-| 4 TC Electronic / Klark Teknik FX engines | Intentionally skipped | Dry analog synth path only; FX bytes `165..222` preserved losslessly for `.syx` round-trip. |
+| Envelope time ranges (`0.5 ms–32 s` A/D, `1 ms–32 s` R) & LFO rate/delay (`0.041–65.4 Hz`, up to `1280 Hz` modulated; `0–6.59 s` delay) | Documented / measured | LFO rate/delay ranges from DeepMind 12 User Manual; envelope sub-ms min AD and 32 s max A/R from hardware measurement. |
+| Envelope curve warp, sustain slope & 32 preset arp patterns (+ 32 independent User slots) | Estimated (clean-room) | Smooth rational concave-to-convex curve warp and quadratic exponential sustain slope; 1–32 step velocity/gate/rest/tie arp pattern model per manual. |
+| Voice/Param drift waveforms & Bass Boost low-shelf (`+12 dB @ 100 Hz`) | Estimated | Calibrated by ear and automated spectral assertions in `dm12_engine_tests`. |
+| 4 digital FX engines | Intentionally skipped | Dry analog synth path only; FX bytes `165..222` preserved losslessly for `.syx` round-trip. |
 
 ## Building from source
 
@@ -86,7 +84,7 @@ cmake --build build --config Release
 ctest --test-dir build --output-on-failure
 ```
 
-Outputs are written under `build/OpenAMDM12_artefacts/Release/` (`VST3/OpenAM-DM12.vst3`, `CLAP/OpenAM-DM12.clap`, `AU/OpenAM-DM12.component` on macOS, `LV2/OpenAM-DM12.lv2` on Linux, and `Standalone/OpenAM-DM12`). On Windows, `build.ps1` builds `OpenAM-DM12.vst3`, `OpenAM-DM12.clap`, and `OpenAM-DM12.exe` (pass `-AsioSdkDir` for optional Steinberg ASIO support).
+Outputs are written under `build/OpenAMDM12_artefacts/Release/` (`VST3/OpenAM-DM12.vst3`, `CLAP/OpenAM-DM12.clap`, `AU/OpenAM-DM12.component` on macOS, `LV2/OpenAM-DM12.lv2` on Linux, and `Standalone/OpenAM-DM12`). On Windows, `build.ps1` builds `OpenAM-DM12.vst3`, `OpenAM-DM12.clap`, and `OpenAM-DM12.exe` (pass `-AsioSdkDir` for optional ASIO support).
 
 Standalone pure-C++17 unit tests (zero JUCE dependency):
 
@@ -98,6 +96,4 @@ ctest --test-dir build-tests --output-on-failure
 
 ## License
 
-Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Bundled UI fonts (`Michroma`, `Archivo`, `Jost`, `JetBrains Mono`) are licensed under the SIL Open Font License 1.1 (see `fonts/`). The two bundled official Behringer `.syx` sound banks (`presets/Behringer_Synth_Wizards.syx` and `presets/Behringer_Retro_Electro.syx`) are excluded from the MPL-2.0 source-code grant (see [`presets/README.md`](presets/README.md)).
-
-Behringer, DeepMind 12, TC Electronic, and Klark Teknik are trademarks of Music Tribe Global Brands Ltd. and are used solely for factual reference.
+Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Bundled UI fonts (`Michroma`, `Archivo`, `Jost`, `JetBrains Mono`) are licensed under the SIL Open Font License 1.1 (see `fonts/`). Third-party `.syx` sound banks (`presets/DM12_Synth_Wizards.syx`, `presets/DM12_Retro_Electro.syx`, and `presets/AA1_DM12_Classic_Analog.syx`) are excluded from the MPL-2.0 source-code grant (see [`presets/README.md`](presets/README.md)).

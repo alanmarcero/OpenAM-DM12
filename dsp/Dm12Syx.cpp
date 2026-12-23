@@ -104,8 +104,8 @@ bool parseSingleSyxMessageNoAlloc(const uint8_t *data, size_t len, Dm12Program &
     if (data[0] != SYX_START || data[len - 1] != SYX_END) {
         return false;
     }
-    if (data[1] != SYX_BEHRINGER_ID0 || data[2] != SYX_BEHRINGER_ID1 ||
-        data[3] != SYX_BEHRINGER_ID2 || data[4] != SYX_DM12_MODEL) {
+    if (data[1] != SYX_MFR_ID0 || data[2] != SYX_MFR_ID1 ||
+        data[3] != SYX_MFR_ID2 || data[4] != SYX_DM12_MODEL) {
         return false;
     }
 
@@ -247,9 +247,9 @@ std::vector<uint8_t> serializeProgramDump(const Dm12Program &prog)
     std::vector<uint8_t> msg;
     msg.reserve(11 + payload.size());
     msg.push_back(SYX_START);
-    msg.push_back(SYX_BEHRINGER_ID0);
-    msg.push_back(SYX_BEHRINGER_ID1);
-    msg.push_back(SYX_BEHRINGER_ID2);
+    msg.push_back(SYX_MFR_ID0);
+    msg.push_back(SYX_MFR_ID1);
+    msg.push_back(SYX_MFR_ID2);
     msg.push_back(SYX_DM12_MODEL);
     msg.push_back(static_cast<uint8_t>(prog.deviceId & 0x7Fu));
     msg.push_back(SYX_CMD_PROGRAM_DUMP);
@@ -269,9 +269,9 @@ std::vector<uint8_t> serializeEditBufferDump(const Dm12Program &prog)
     std::vector<uint8_t> msg;
     msg.reserve(9 + payload.size());
     msg.push_back(SYX_START);
-    msg.push_back(SYX_BEHRINGER_ID0);
-    msg.push_back(SYX_BEHRINGER_ID1);
-    msg.push_back(SYX_BEHRINGER_ID2);
+    msg.push_back(SYX_MFR_ID0);
+    msg.push_back(SYX_MFR_ID1);
+    msg.push_back(SYX_MFR_ID2);
     msg.push_back(SYX_DM12_MODEL);
     msg.push_back(static_cast<uint8_t>(prog.deviceId & 0x7Fu));
     msg.push_back(SYX_CMD_EDIT_BUFFER_DUMP);

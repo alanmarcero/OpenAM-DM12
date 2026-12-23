@@ -464,10 +464,10 @@ void OpenAmDm12Processor::loadFactoryBank()
     if (factory.programs.empty()) {
         factory.programs.push_back(dm12::Dm12Program::initProgram());
     }
-    Dm12Bank synthWizards = parseBundled("factory_behringer_synth_wizards", "Behringer Synth Wizards",
-                                         BinaryData::Behringer_Synth_Wizards_syx, BinaryData::Behringer_Synth_Wizards_syxSize);
-    Dm12Bank retroElectro = parseBundled("factory_behringer_retro_electro", "Behringer Retro Electro",
-                                         BinaryData::Behringer_Retro_Electro_syx, BinaryData::Behringer_Retro_Electro_syxSize);
+    Dm12Bank synthWizards = parseBundled("factory_dm12_synth_wizards", "DM12 Synth Wizards",
+                                         BinaryData::DM12_Synth_Wizards_syx, BinaryData::DM12_Synth_Wizards_syxSize);
+    Dm12Bank retroElectro = parseBundled("factory_dm12_retro_electro", "DM12 Retro Electro",
+                                         BinaryData::DM12_Retro_Electro_syx, BinaryData::DM12_Retro_Electro_syxSize);
     Dm12Bank aa1ClassicAnalog = parseBundled("factory_aa1_classic_analog", "AA1 DM12 Classic Analog",
                                              BinaryData::AA1_DM12_Classic_Analog_syx, BinaryData::AA1_DM12_Classic_Analog_syxSize);
 
@@ -1775,6 +1775,10 @@ void OpenAmDm12Processor::setUnisonActiveFromUi(bool active)
     const bool poly = isUnisonPoly();
     updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
     if (active) {
+        if (getAnalogUnisonModel() > 0 && getRawParam(dm12::P_OSC_KEY_RESET) != 0
+            && !midiCc_.isLocked(dm12::paramMeta(dm12::P_OSC_KEY_RESET).id)) {
+            setRawParamFromUi(dm12::P_OSC_KEY_RESET, 0, false);
+        }
         setRawParamFromUi(dm12::P_POLY_MODE, polyModeForUnison(voices, poly), false);
         unisonVoicesOverride_.store(voices, std::memory_order_relaxed);
     } else {
@@ -1887,6 +1891,10 @@ void OpenAmDm12Processor::cycleAnalogUnisonModelFromUi()
     auto ext = getExtendedSettings();
     ext.rt.unisonModel = (ext.rt.unisonModel == 1) ? 2 : ((ext.rt.unisonModel == 2) ? 0 : 1);
     applyExtendedSettings(ext, true);
+    if (ext.rt.unisonModel > 0 && isUnisonActive() && getRawParam(dm12::P_OSC_KEY_RESET) != 0
+        && !midiCc_.isLocked(dm12::paramMeta(dm12::P_OSC_KEY_RESET).id)) {
+        setRawParamFromUi(dm12::P_OSC_KEY_RESET, 0, true);
+    }
     uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
 }
 

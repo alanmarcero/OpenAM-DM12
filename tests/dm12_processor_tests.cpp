@@ -62,6 +62,15 @@ void testApvtsGroupsFormattersAndGestures(const juce::File &tmpDir)
     check(proc.apvts().getParameter(OpenAmDm12Processor::kUnisonVoicesId) != nullptr, "Missing unison_voices");
     check(proc.apvts().getParameter(OpenAmDm12Processor::kUnisonPolyId) != nullptr, "Missing unison_poly");
     check(proc.getAnalogUnisonModel() == 1, "New processor instances must default to Analog Unison model 1");
+    check(proc.getNumBanks() >= 5 && proc.getBankName(4) == "AA1 DM12 Classic Analog"
+          && juce::String(proc.getBankProgram(4, 0).name()) == "Juno Pad",
+          "Bundled bank 4 must be AA1 DM12 Classic Analog starting with Juno Pad");
+    proc.loadInitPatch();
+    proc.setRawParamFromUi(dm12::P_OSC_KEY_RESET, 1);
+    proc.setUnisonVoicesFromUi(8);
+    proc.setUnisonActiveFromUi(true);
+    check(proc.isUnisonActive() && proc.getActiveUnisonVoiceCount() == 8 && proc.getRawParam(dm12::P_OSC_KEY_RESET) == 0,
+          "Enabling Analog Unison from front panel must activate 8-voice unison and clear osc_key_reset to 0");
     for (int i = 0; i < suite::ExtendedSettings::kNumMacros; ++i) {
         check(proc.apvts().getParameter(OpenAmDm12Processor::macroIdForIndex(i)) != nullptr,
               "Missing macro parameter " + juce::String(i + 1));

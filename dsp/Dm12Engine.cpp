@@ -300,6 +300,8 @@ Dm12Engine::Dm12Engine()
         v.rng = 0x13579BDFu + static_cast<uint32_t>(i) * 0x9E3779B9u;
         v.lfo1.rng = 0x2468ACE1u + static_cast<uint32_t>(i) * 0x45D9F3Bu;
         v.lfo2.rng = 0x7654321Fu + static_cast<uint32_t>(i) * 0x27D4EB2Du;
+        v.lfo1.phase = 0.5f + 0.5f * openam_unison::trim(static_cast<uint32_t>(i), 20u);
+        v.lfo2.phase = 0.5f + 0.5f * openam_unison::trim(static_cast<uint32_t>(i), 21u);
         v.driftPhase1 = wrapUnit(static_cast<float>(i) * 0.271828f);
         v.driftPhase2 = wrapUnit(static_cast<float>(i) * 0.618034f);
         v.driftPhase3 = wrapUnit(static_cast<float>(i) * 0.414214f);
@@ -343,7 +345,8 @@ void Dm12Engine::prepare(double sampleRate, int /*maxBlockSize*/)
 
 void Dm12Engine::reset()
 {
-    for (auto &v : voices_) {
+    for (int i = 0; i < MAX_VOICES; ++i) {
+        auto &v = voices_[static_cast<size_t>(i)];
         v.active = false;
         v.lastHz1 = v.lastHz2 = 0.0f;
         v.idleSamples = 0;
@@ -358,9 +361,11 @@ void Dm12Engine::reset()
         v.env2 = EnvState{};
         v.env3 = EnvState{};
         v.vcf.reset();
+        v.lfo1.phase = 0.5f + 0.5f * openam_unison::trim(static_cast<uint32_t>(i), 20u);
         v.lfo1.phaseInit = false;
         v.lfo1.delayPhase = 1.0f;
         v.lfo1.fadeGain = 1.0f;
+        v.lfo2.phase = 0.5f + 0.5f * openam_unison::trim(static_cast<uint32_t>(i), 21u);
         v.lfo2.phaseInit = false;
         v.lfo2.delayPhase = 1.0f;
         v.lfo2.fadeGain = 1.0f;
@@ -843,6 +848,21 @@ void Dm12Engine::resumeFreeRunCard(int slot, float fallbackNote) noexcept
     };
     v.osc1Phase = resume(v.osc1Phase, v.lastHz1, 13);
     v.osc2Phase = resume(v.osc2Phase, v.lastHz2, 14);
+    if (seconds > 0.0) {
+        const auto card = static_cast<uint32_t>(slot);
+        if (program_.get(P_LFO1_KEY_SYNC) == 0 && program_.get(P_LFO1_MONO_MODE) == 0 && program_.get(P_LFO1_ARP_SYNC) == 0) {
+            const float r1 = static_cast<float>(program_.get(P_LFO1_RATE)) / 255.0f
+                           + 0.003f * unison_.vintage * openam_unison::trim(card, 22u);
+            const double t1 = v.lfo1.phase + seconds * static_cast<double>(lfoRateHz(r1, 1280.0f));
+            v.lfo1.phase = static_cast<float>(t1 - std::floor(t1));
+        }
+        if (program_.get(P_LFO2_KEY_SYNC) == 0 && program_.get(P_LFO2_MONO_MODE) == 0 && program_.get(P_LFO2_ARP_SYNC) == 0) {
+            const float r2 = static_cast<float>(program_.get(P_LFO2_RATE)) / 255.0f
+                           + 0.003f * unison_.vintage * openam_unison::trim(card, 23u);
+            const double t2 = v.lfo2.phase + seconds * static_cast<double>(lfoRateHz(r2, 1280.0f));
+            v.lfo2.phase = static_cast<float>(t2 - std::floor(t2));
+        }
+    }
     v.idleSamples = 0;
 }
 
@@ -1017,9 +1037,11 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
     const float prevNoteFloat = static_cast<float>(lastTriggeredNote_);
     const bool fingeredMode = (portaMode == 1 || portaMode == 3 || portaMode == 5);
     const float fixedOffset = portaFixedOffsetSemitones(portaMode);
+    const bool willGlide = (fixedOffset != 0.0f)
+        || (program_.get(P_PORTA_TIME) > 12 && (!fingeredMode || anyGateHeld));
 
     const bool freeRun = unison_.model && uniCount > 1 && !keyReset;
-    bool select = freeRun && program_.get(P_PORTA_TIME) == 0 && !program_.get(P_OSC_SYNC_EN)
+    bool select = freeRun && !willGlide && !program_.get(P_OSC_SYNC_EN)
                && (program_.get(P_OSC1_SAW_EN) || program_.get(P_OSC1_PULSE_EN) || program_.get(P_OSC2_LEVEL) > 0);
     int cards[MAX_VOICES];
     auto assignRoles = [&] {
@@ -2557,11 +2579,19 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 continue;
             }
 
+            const bool analog = unison_.model && v.unisonCount >= 2 && !program_.get(P_OSC_KEY_RESET);
+            analogBus = analogBus || analog;
+            const auto card = static_cast<uint32_t>(vi);
+            const float analogVintage = analog ? unison_.vintage : 0.0f;
+
             // Advance Voice LFOs EXACTLY ONCE per chunk (Poly, Mono, or Phase-Spread with real dt!)
             float lfo1Val = gLfo1;
             if (lfo1MonoMode == 0) {
+                const float lfo1Trim = (analog && program_.get(P_LFO1_ARP_SYNC) == 0)
+                    ? (0.003f * analogVintage * openam_unison::trim(card, 22u))
+                    : 0.0f;
                 lfo1Val = advanceLfo(v.lfo1, 0, dt,
-                                     v.lastLfo1Mod.rate, v.lastLfo1Mod.delay,
+                                     v.lastLfo1Mod.rate + lfo1Trim, v.lastLfo1Mod.delay,
                                      v.lastLfo1Mod.slew, v.lastLfo1Mod.shape);
             } else if (lfo1MonoMode >= 2) {
                 const float spreadCycles = static_cast<float>(lfo1MonoMode - 1) * (1.0f / 360.0f);
@@ -2574,8 +2604,11 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
 
             float lfo2Val = gLfo2;
             if (lfo2MonoMode == 0) {
+                const float lfo2Trim = (analog && program_.get(P_LFO2_ARP_SYNC) == 0)
+                    ? (0.003f * analogVintage * openam_unison::trim(card, 23u))
+                    : 0.0f;
                 lfo2Val = advanceLfo(v.lfo2, 1, dt,
-                                     v.lastLfo2Mod.rate, v.lastLfo2Mod.delay,
+                                     v.lastLfo2Mod.rate + lfo2Trim, v.lastLfo2Mod.delay,
                                      v.lastLfo2Mod.slew, v.lastLfo2Mod.shape);
             } else if (lfo2MonoMode >= 2) {
                 const float spreadCycles = static_cast<float>(lfo2MonoMode - 1) * (1.0f / 360.0f);
@@ -2638,10 +2671,6 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             checkAutoTrig(v.env2, 1);
             checkAutoTrig(v.env3, 2);
 
-            const bool analog = unison_.model && v.unisonCount >= 2 && !program_.get(P_OSC_KEY_RESET);
-            analogBus = analogBus || analog;
-            const auto card = static_cast<uint32_t>(vi);
-            const float analogVintage = analog ? unison_.vintage : 0.0f;
             const float dispersion = analog ? 0.0f : vintageDrift_;
             const float pDriftAmt = std::clamp(paramDriftBase + mod.paramDrift, 0.0f, 1.0f) * v.driftParam;
             const float env1 = advanceEnvelope(v.env1, 0, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
@@ -2737,8 +2766,9 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     + 0.24f * openam_unison::trim(card, 1) * (v.currentNote1 - 60.0f) / 12.0f
                     + (0.7f * openam_unison::wander(card * 2u, analogTime_) + thermal_) * driftScale;
                 analogCal1St = analogVintage * baseCents * 0.01f;
+                const float pairDiffSt = std::fabs(osc2RangeSt + osc2PitchBaseSt - osc1RangeSt);
                 const bool lockAnchorPair = (v.tuningSlot == 0)
-                    && (std::fabs(osc2RangeSt + osc2PitchBaseSt - osc1RangeSt) < 0.03f);
+                    && (pairDiffSt < 0.03f || std::fabs(pairDiffSt - 12.0f) < 0.03f || std::fabs(pairDiffSt - 24.0f) < 0.03f);
                 const float extra2Cents = lockAnchorPair
                     ? 0.0f
                     : (0.35f * openam_unison::trim(card, 10)
