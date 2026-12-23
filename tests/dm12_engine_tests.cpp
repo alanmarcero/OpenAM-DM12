@@ -2218,6 +2218,25 @@ void testSmoothReleaseTailsScopeAndQuietPresets()
         const double rmsMono4 = measureSteadyRms(POLY_MONO4);
         check(rmsMono4 > rmsMono1 * 1.25,
               "4-voice Mono Unison must have noticeably greater analog multi-card weight than 1-voice Mono");
+
+        // AC-coupled extreme 95% PWM + Bass Boost must remain zero-DC centered without asymmetric thump
+        eng.reset();
+        p = Dm12Program::initProgram();
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC1_PULSE_EN, 1);
+        p.set(P_OSC1_PWM_SRC, 0);
+        p.set(P_OSC1_PWM_DEPTH, 255);
+        p.set(P_BASS_BOOST, 1);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        std::vector<float> pwmBoostBuf;
+        (void)renderSamples(eng, 24000, &pwmBoostBuf);
+        double pwmMean = 0.0;
+        for (float x : pwmBoostBuf) pwmMean += x;
+        pwmMean = std::abs(pwmMean / static_cast<double>(pwmBoostBuf.size()));
+        check(pwmMean < 0.015, "Extreme 95% PWM with Bass Boost must stay AC-centered (dc=" + std::to_string(pwmMean) + ")");
     }
 }
 
