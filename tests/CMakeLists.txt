@@ -37,8 +37,8 @@ endif()
 set(OPENAMDM12_BUNDLED_BANKS
     "${CMAKE_CURRENT_SOURCE_DIR}/../presets/Alan_M_DM12_Bank_A.syx"
     "${CMAKE_CURRENT_SOURCE_DIR}/../presets/OpenAM_DM12_Factory.syx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/Behringer_Synth_Wizards.syx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/Behringer_Retro_Electro.syx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/DM12_Synth_Wizards.syx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../presets/DM12_Retro_Electro.syx"
     "${CMAKE_CURRENT_SOURCE_DIR}/../presets/AA1_DM12_Classic_Analog.syx"
 )
 add_test(NAME dm12_sysex_tests
