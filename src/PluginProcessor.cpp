@@ -1196,6 +1196,21 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
                     if (idCode == kSpecialUnisonPoly) {
                         const int p = std::clamp(static_cast<int>(std::lround(effVal)), 0, 1);
                         unisonPolyCache_.store(p, std::memory_order_relaxed);
+                        if (!midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
+                            const int voices = getUnisonVoices();
+                            const bool uniOn = isUnisonActive();
+                            const uint8_t nextMode = uniOn
+                                ? polyModeForUnison(voices, p != 0)
+                                : (p != 0 ? lastNonUniPolyMode_.load(std::memory_order_relaxed) : dm12::POLY_MONO);
+                            audioBaseRaw_[dm12::P_POLY_MODE] = nextMode;
+                            rawCache_[dm12::P_POLY_MODE].store(nextMode, std::memory_order_relaxed);
+                            engine_.setParam(dm12::P_POLY_MODE, nextMode);
+                            if (uniOn) {
+                                unisonVoicesOverride_.store(voices, std::memory_order_relaxed);
+                                engine_.setUnisonVoicesOverride(voices);
+                            }
+                            engineMidiParamTrampoline(this, dm12::P_POLY_MODE, nextMode, false, 0.0f);
+                        }
                         return;
                     }
                     if (idCode <= kSpecialMacroBase && idCode > kSpecialMacroBase - suite::ExtendedSettings::kNumMacros) {
@@ -1432,6 +1447,22 @@ void OpenAmDm12Processor::parameterChanged(const juce::String &parameterID, floa
     if (code == kSpecialUnisonPoly) {
         const int p = std::clamp(static_cast<int>(std::lround(newValue)), 0, 1);
         unisonPolyCache_.store(p, std::memory_order_relaxed);
+        if (!suppressApvtsSync_.load(std::memory_order_relaxed)
+            && !updatingPolyFromUnisonUi_.load(std::memory_order_relaxed)
+            && !midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
+            const int voices = getUnisonVoices();
+            const bool uniOn = isUnisonActive();
+            const uint8_t nextMode = uniOn
+                ? polyModeForUnison(voices, p != 0)
+                : (p != 0 ? lastNonUniPolyMode_.load(std::memory_order_relaxed) : dm12::POLY_MONO);
+            rawCache_[dm12::P_POLY_MODE].store(nextMode, std::memory_order_relaxed);
+            apvtsPendingBytes_[dm12::P_POLY_MODE].store(nextMode, std::memory_order_relaxed);
+            apvtsDirtyBits_[dm12::P_POLY_MODE >> 6].fetch_or(1ULL << (dm12::P_POLY_MODE & 63), std::memory_order_release);
+            apvtsHasDirty_.store(true, std::memory_order_release);
+            if (uniOn) {
+                unisonVoicesOverride_.store(voices, std::memory_order_relaxed);
+            }
+        }
         uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -1796,6 +1827,7 @@ void OpenAmDm12Processor::setUnisonPolyFromUi(bool poly)
     if (midiCc_.isLocked(kUnisonPolyId)) {
         return;
     }
+    updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
     if (auto *p = apvts_.getParameter(kUnisonPolyId)) {
         p->beginChangeGesture();
         p->setValueNotifyingHost(p->convertTo0to1(poly ? 1.0f : 0.0f));
@@ -1803,7 +1835,6 @@ void OpenAmDm12Processor::setUnisonPolyFromUi(bool poly)
     }
     if (!midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
         const int voices = getUnisonVoices();
-        updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
         if (isUnisonActive()) {
             setRawParamFromUi(dm12::P_POLY_MODE, polyModeForUnison(voices, poly), false);
             unisonVoicesOverride_.store(voices, std::memory_order_relaxed);
@@ -1811,8 +1842,8 @@ void OpenAmDm12Processor::setUnisonPolyFromUi(bool poly)
             const uint8_t targetMode = poly ? lastNonUniPolyMode_.load(std::memory_order_relaxed) : dm12::POLY_MONO;
             setRawParamFromUi(dm12::P_POLY_MODE, targetMode, false);
         }
-        updatingPolyFromUnisonUi_.store(false, std::memory_order_relaxed);
     }
+    updatingPolyFromUnisonUi_.store(false, std::memory_order_relaxed);
     recordUndoSnapshot("unison_poly");
     uiChangeCounter_.fetch_add(1, std::memory_order_relaxed);
 }
