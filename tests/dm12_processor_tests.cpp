@@ -59,6 +59,9 @@ void testApvtsGroupsFormattersAndGestures(const juce::File &tmpDir)
     check(synthCount == 166, "Expected 166 synth APVTS params, got " + juce::String(synthCount));
     check(proc.apvts().getParameter(OpenAmDm12Processor::kMasterVolId) != nullptr, "Missing master_volume");
     check(proc.apvts().getParameter(OpenAmDm12Processor::kOctaveShiftId) != nullptr, "Missing octave_shift");
+    check(proc.apvts().getParameter(OpenAmDm12Processor::kUnisonVoicesId) != nullptr, "Missing unison_voices");
+    check(proc.apvts().getParameter(OpenAmDm12Processor::kUnisonPolyId) != nullptr, "Missing unison_poly");
+    check(proc.getAnalogUnisonModel() == 1, "New processor instances must default to Analog Unison model 1");
     for (int i = 0; i < suite::ExtendedSettings::kNumMacros; ++i) {
         check(proc.apvts().getParameter(OpenAmDm12Processor::macroIdForIndex(i)) != nullptr,
               "Missing macro parameter " + juce::String(i + 1));
@@ -245,19 +248,34 @@ void testAbUndoLockRandomizeMutateAndSections(const juce::File &tmpDir)
     proc.rescanUserBanks();
     const auto &mgr = proc.patchBankManager();
     const auto allPatches = mgr.query({});
-    check(mgr.banks().size() == 4 && allPatches.size() == 512,
-          "PatchBankManager must expose all 512 bundled factory slots across 4 banks (got "
+    check(mgr.banks().size() == 5 && allPatches.size() == 640,
+          "PatchBankManager must expose all 640 bundled factory slots across 5 banks (got "
           + juce::String(static_cast<int>(mgr.banks().size())) + " banks / "
           + juce::String(static_cast<int>(allPatches.size())) + " patches)");
-    for (int b = 0; b < 4; ++b) {
+    for (int b = 0; b < 5; ++b) {
         check(proc.isBankFactory(b) && proc.getBankSize(b) == 128,
               "Bundled bank " + juce::String(b) + " must remain a 128-slot factory bank after rescan");
     }
     check(proc.getBankId(0) == "factory_alan_m_bank_a" && proc.getBankName(0) == "Alan M Bank A",
           "Alan M Bank A must be featured first as a bundled factory bank");
+    check(proc.getBankId(4) == "factory_aa1_classic_analog" && proc.getBankName(4) == "AA1 DM12 Classic Analog"
+              && juce::String(proc.getBankProgram(4, 0).name()) == "Juno Pad",
+          "AA1 DM12 Classic Analog must be bundled at bank 4 starting with Juno Pad");
     for (const auto &rec : allPatches) {
         check(rec.contentHash != 0, "Every indexed patch must have non-zero FNV-1a contentHash");
     }
+
+    // 6. Front-panel Unison controls (2..24 voices, Mono/Poly, Undo/Redo, state recall)
+    proc.loadInitPatch();
+    check(!proc.isUnisonActive(), "Init patch must start with Unison off");
+    proc.setUnisonPolyFromUi(false);
+    proc.setUnisonVoicesFromUi(16);
+    proc.setUnisonActiveFromUi(true);
+    check(proc.isUnisonActive() && !proc.isUnisonPoly() && proc.getActiveUnisonVoiceCount() == 16,
+          "Mono Unison 16 voices must activate cleanly from UI");
+    check(proc.performUndo() && !proc.isUnisonActive(), "Undo must restore Unison off");
+    check(proc.performRedo() && proc.isUnisonActive() && proc.getActiveUnisonVoiceCount() == 16,
+          "Redo must restore 16-voice Mono Unison");
 }
 
 void testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(const juce::File &tmpDir)

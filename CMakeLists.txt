@@ -53,6 +53,7 @@ if(OPENAMDM12_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/OpenAM_DM12_Factory.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Synth_Wizards.syx"
         "${CMAKE_CURRENT_SOURCE_DIR}/presets/Behringer_Retro_Electro.syx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/presets/AA1_DM12_Classic_Analog.syx"
     )
     add_test(NAME dm12_sysex_tests
              COMMAND dm12_sysex_tests ${OPENAMDM12_BUNDLED_BANKS})
@@ -127,7 +128,8 @@ if(OPENAMDM12_BUILD_PLUGIN)
         presets/Alan_M_DM12_Bank_A.syx
         presets/OpenAM_DM12_Factory.syx
         presets/Behringer_Synth_Wizards.syx
-        presets/Behringer_Retro_Electro.syx)
+        presets/Behringer_Retro_Electro.syx
+        presets/AA1_DM12_Classic_Analog.syx)
 
     set(OPENAMDM12_PLUGIN_SOURCES
         src/PluginProcessor.cpp

@@ -63,7 +63,8 @@ void drawRotaryDial(juce::Graphics &g, juce::Point<float> center, float radius,
                     float angleRad, bool hovered);
 
 void drawPerformanceKnob(juce::Graphics &g, juce::Point<float> center, float radius,
-                         float norm01, bool hovered, const juce::String &label);
+                         float norm01, bool hovered, const juce::String &label,
+                         const char *minLabel = "0", const char *maxLabel = "10");
 
 void drawModPitchWheel(juce::Graphics &g, juce::Rectangle<float> bounds,
                        float posMinus1To1, bool isPitchWheel, bool hovered);

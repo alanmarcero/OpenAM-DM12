@@ -144,7 +144,7 @@ bool parseSingleSyxMessageNoAlloc(const uint8_t *data, size_t len, Dm12Program &
 
     const size_t payloadLen = len - headerLen - 1;
     const bool validV6 = (ver == SYX_PROTO_V6) &&
-                         (payloadLen == SYX_V6_PACKED_BYTES || payloadLen == 277);
+                         (payloadLen == SYX_V6_PACKED_BYTES || payloadLen == 277 || payloadLen == SYX_V7_PACKED_BYTES);
     const bool validV7 = (ver == SYX_PROTO_V7) && (payloadLen == SYX_V7_PACKED_BYTES);
     if (!validV6 && !validV7) {
         return false;
@@ -169,6 +169,7 @@ bool parseSingleSyxMessageNoAlloc(const uint8_t *data, size_t len, Dm12Program &
         }
     }
     p.protocolVersion = ver;
+    p.unpackedSize = static_cast<uint8_t>(unpackedLen);
     p.deviceId = devId;
     p.bank = bank;
     p.programNumber = prog;
@@ -220,19 +221,20 @@ namespace {
 
 std::vector<uint8_t> encodePayload(const Dm12Program &prog)
 {
-    if (prog.protocolVersion == SYX_PROTO_V6) {
-        std::array<uint8_t, RAW_PROGRAM_SIZE + 1> buf{};
-        std::memcpy(buf.data(), prog.raw.data(), RAW_PROGRAM_SIZE);
-        buf[RAW_PROGRAM_SIZE] = prog.v7Tail[0];
-        return pack7Bit(buf.data(), buf.size());
-    }
+    const size_t defaultLen = (prog.protocolVersion == SYX_PROTO_V6)
+        ? static_cast<size_t>(RAW_PROGRAM_SIZE + 1)
+        : static_cast<size_t>(V7_UNPACKED_SIZE);
+    const size_t rawLen = (prog.unpackedSize >= RAW_PROGRAM_SIZE && prog.unpackedSize <= V7_UNPACKED_SIZE
+                           && (prog.protocolVersion != SYX_PROTO_V7 || prog.unpackedSize == V7_UNPACKED_SIZE))
+        ? static_cast<size_t>(prog.unpackedSize)
+        : defaultLen;
 
     std::array<uint8_t, V7_UNPACKED_SIZE> buf{};
     std::memcpy(buf.data(), prog.raw.data(), RAW_PROGRAM_SIZE);
     buf[RAW_PROGRAM_SIZE] = prog.v7Tail[0];
     buf[RAW_PROGRAM_SIZE + 1] = prog.v7Tail[1];
     buf[RAW_PROGRAM_SIZE + 2] = prog.v7Tail[2];
-    return pack7Bit(buf.data(), buf.size());
+    return pack7Bit(buf.data(), rawLen);
 }
 
 } // namespace

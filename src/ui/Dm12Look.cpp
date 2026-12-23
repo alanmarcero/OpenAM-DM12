@@ -325,11 +325,15 @@ juce::Image buildChassisBackground(suite::UiTheme theme, bool compactMode)
         g.setColour(dividerCol);
         g.drawHorizontalLine(288, 38.0f, static_cast<float>(PANEL_W - 38));
         g.drawHorizontalLine(326, 38.0f, static_cast<float>(PANEL_W - 38));
+        g.drawVerticalLine(742, 293.0f, 321.0f);
 
         g.setFont(Fonts::instance().makeCond(9.5f));
+        g.setColour(legendCol);
+        g.drawText("UNISON", juce::Rectangle<float>(750.0f, 299.0f, 46.0f, 16.0f), juce::Justification::centredLeft);
+
         g.setColour(subLegendCol);
-        g.drawText("RACK PERFORMANCE STRIP  (CLICK KB IN TOOLBAR TO EXPAND 49-KEY KEYBED)",
-                   juce::Rectangle<float>(920.0f, 298.0f, 620.0f, 18.0f), juce::Justification::centredRight);
+        g.drawText("RACK STRIP  (CLICK KB IN TOOLBAR TO EXPAND KEYBED)",
+                   juce::Rectangle<float>(1184.0f, 298.0f, 360.0f, 18.0f), juce::Justification::centredRight);
 
         juce::ColourGradient bot(juce::Colour(0xFF1A1C1F), 0.0f, 326.0f,
                                  juce::Colour(0xFF0E1012), 0.0f, 336.0f, false);
@@ -345,38 +349,44 @@ juce::Image buildChassisBackground(suite::UiTheme theme, bool compactMode)
         g.setColour(dividerCol);
         g.drawVerticalLine(235, 288.0f, 604.0f);
 
+        g.setFont(Fonts::instance().makeCond(9.5f));
+        g.setColour(subLegendCol);
+        drawSubBracket(50.0f, 224.0f, 355.0f, "UNISON");
+        g.setColour(dividerCol);
+        g.drawHorizontalLine(460, 50.0f, 224.0f);
+
         juce::Path pitchWedge;
-        pitchWedge.startNewSubPath(82.0f, 412.0f);
-        pitchWedge.lineTo(86.0f, 412.0f);
-        pitchWedge.lineTo(84.5f, 480.0f);
-        pitchWedge.lineTo(86.0f, 548.0f);
-        pitchWedge.lineTo(82.0f, 548.0f);
-        pitchWedge.lineTo(83.5f, 480.0f);
+        pitchWedge.startNewSubPath(82.0f, 478.0f);
+        pitchWedge.lineTo(86.0f, 478.0f);
+        pitchWedge.lineTo(84.5f, 529.0f);
+        pitchWedge.lineTo(86.0f, 580.0f);
+        pitchWedge.lineTo(82.0f, 580.0f);
+        pitchWedge.lineTo(83.5f, 529.0f);
         pitchWedge.closeSubPath();
         g.setColour(subLegendCol);
         g.fillPath(pitchWedge);
 
         g.setFont(Fonts::instance().makeCond(9.5f));
         g.setColour(legendCol);
-        g.drawText("+", juce::Rectangle<float>(76.0f, 396.0f, 16.0f, 13.0f), juce::Justification::centred);
-        g.drawText("-", juce::Rectangle<float>(76.0f, 550.0f, 16.0f, 13.0f), juce::Justification::centred);
+        g.drawText("+", juce::Rectangle<float>(76.0f, 462.0f, 16.0f, 12.0f), juce::Justification::centred);
+        g.drawText("-", juce::Rectangle<float>(74.0f, 576.0f, 14.0f, 12.0f), juce::Justification::centred);
 
         juce::Path modWedge;
-        modWedge.startNewSubPath(192.0f, 412.0f);
-        modWedge.lineTo(197.0f, 412.0f);
-        modWedge.lineTo(195.2f, 548.0f);
-        modWedge.lineTo(193.8f, 548.0f);
+        modWedge.startNewSubPath(192.0f, 478.0f);
+        modWedge.lineTo(197.0f, 478.0f);
+        modWedge.lineTo(195.2f, 580.0f);
+        modWedge.lineTo(193.8f, 580.0f);
         modWedge.closeSubPath();
         g.setColour(subLegendCol);
         g.fillPath(modWedge);
 
         g.setFont(Fonts::instance().makeCond(8.5f));
-        g.drawText("MAX", juce::Rectangle<float>(186.0f, 396.0f, 24.0f, 13.0f), juce::Justification::centred);
-        g.drawText("MIN", juce::Rectangle<float>(186.0f, 550.0f, 24.0f, 13.0f), juce::Justification::centred);
+        g.drawText("MAX", juce::Rectangle<float>(186.0f, 462.0f, 24.0f, 12.0f), juce::Justification::centred);
+        g.drawText("MIN", juce::Rectangle<float>(186.0f, 576.0f, 24.0f, 12.0f), juce::Justification::centred);
 
         g.setFont(Fonts::instance().makeCond(10.0f));
-        g.drawText("PITCH", juce::Rectangle<float>(82.0f, 566.0f, 48.0f, 14.0f), juce::Justification::centred);
-        g.drawText("MOD",   juce::Rectangle<float>(146.0f, 566.0f, 48.0f, 14.0f), juce::Justification::centred);
+        g.drawText("PITCH", juce::Rectangle<float>(82.0f, 589.0f, 48.0f, 13.0f), juce::Justification::centred);
+        g.drawText("MOD",   juce::Rectangle<float>(146.0f, 589.0f, 48.0f, 13.0f), juce::Justification::centred);
     }
 
     {
@@ -657,28 +667,39 @@ void drawRotaryDial(juce::Graphics &g, juce::Point<float> center, float radius,
 }
 
 void drawPerformanceKnob(juce::Graphics &g, juce::Point<float> center, float radius,
-                         float norm01, bool hovered, const juce::String &label)
+                         float norm01, bool hovered, const juce::String &label,
+                         const char *minLabel, const char *maxLabel)
 {
     const float startAng = -2.356194f; // -135 deg from 12 o'clock
     const float endAng = +2.356194f;   // +135 deg
     const float clamped = std::clamp(norm01, 0.0f, 1.0f);
     const float ang = startAng + clamped * (endAng - startAng);
+    const bool compact = radius <= 12.2f && label.isEmpty();
 
     // 11 radial dial ticks around knob (0..10)
+    const float tickIn = compact ? 2.4f : (radius < 15.0f ? 3.2f : 4.0f);
+    const float tickMaj = compact ? 5.2f : (radius < 15.0f ? 6.8f : 8.5f);
+    const float tickMin = compact ? 3.8f : (radius < 15.0f ? 4.8f : 6.2f);
     for (int i = 0; i <= 10; ++i) {
         const float a = startAng + (static_cast<float>(i) / 10.0f) * (endAng - startAng) - 1.570796f;
         const bool major = (i == 0 || i == 5 || i == 10);
-        const float r1 = radius + 4.0f;
-        const float r2 = radius + (major ? 8.5f : 6.2f);
+        const float r1 = radius + tickIn;
+        const float r2 = radius + (major ? tickMaj : tickMin);
         g.setColour(juce::Colour(0xFFB5BDC8).withAlpha(major ? 0.85f : 0.45f));
         g.drawLine(center.x + std::cos(a) * r1, center.y + std::sin(a) * r1,
                    center.x + std::cos(a) * r2, center.y + std::sin(a) * r2, major ? 1.2f : 0.8f);
     }
 
-    g.setFont(Fonts::instance().makeCond(8.0f));
-    g.setColour(juce::Colour(0xFFAEB6C2).withAlpha(0.84f));
-    g.drawText("0",  juce::Rectangle<float>(center.x - radius - 11.0f, center.y + radius * 0.82f, 12.0f, 10.0f), juce::Justification::centred);
-    g.drawText("10", juce::Rectangle<float>(center.x + radius - 1.0f,  center.y + radius * 0.82f, 14.0f, 10.0f), juce::Justification::centred);
+    if (minLabel != nullptr && minLabel[0] != '\0') {
+        g.setFont(Fonts::instance().makeCond(radius < 15.0f ? 7.2f : 8.0f));
+        g.setColour(juce::Colour(0xFFAEB6C2).withAlpha(0.84f));
+        g.drawText(minLabel, juce::Rectangle<float>(center.x - radius - 12.0f, center.y + radius * 0.76f, 14.0f, 9.5f), juce::Justification::centred);
+    }
+    if (maxLabel != nullptr && maxLabel[0] != '\0') {
+        g.setFont(Fonts::instance().makeCond(radius < 15.0f ? 7.2f : 8.0f));
+        g.setColour(juce::Colour(0xFFAEB6C2).withAlpha(0.84f));
+        g.drawText(maxLabel, juce::Rectangle<float>(center.x + radius - 2.0f, center.y + radius * 0.76f, 16.0f, 9.5f), juce::Justification::centred);
+    }
 
     // Drop shadow
     g.setColour(juce::Colours::black.withAlpha(0.65f));
@@ -710,10 +731,13 @@ void drawPerformanceKnob(juce::Graphics &g, juce::Point<float> center, float rad
                center.x + std::cos(pa) * (capR * 0.94f), center.y + std::sin(pa) * (capR * 0.94f), 2.2f);
 
     // Label below knob
-    g.setFont(Fonts::instance().makeCond(9.5f));
-    g.setColour(juce::Colour(0xFFCDD4DC).withAlpha(0.88f));
-    g.drawText(label, juce::Rectangle<float>(center.x - 32.0f, center.y + radius + 12.0f, 64.0f, 13.0f),
-               juce::Justification::centred);
+    if (label.isNotEmpty()) {
+        g.setFont(Fonts::instance().makeCond(radius < 15.0f ? 8.6f : 9.2f));
+        g.setColour(juce::Colour(0xFFCDD4DC).withAlpha(0.88f));
+        const float labelTop = center.y + radius + (radius < 15.0f ? 9.5f : 10.5f);
+        g.drawText(label, juce::Rectangle<float>(center.x - 30.0f, labelTop, 60.0f, 12.0f),
+                   juce::Justification::centred);
+    }
 }
 
 void drawModPitchWheel(juce::Graphics &g, juce::Rectangle<float> bounds,

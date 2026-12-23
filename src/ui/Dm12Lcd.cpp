@@ -264,10 +264,14 @@ void drawProgScreen(juce::Graphics &g, juce::Rectangle<float> glass,
     g.drawRect(leftCol.withHeight(19.0f), 0.7f);
     g.setFont(Fonts::instance().makeMono(7.5f));
     g.setColour(kLcdInk);
-    g.drawText(dm12::polyModeName(prog.get(dm12::P_POLY_MODE)),
-               leftCol.withHeight(10.0f), juce::Justification::centred);
-    g.drawText(state.envCurvesMode ? "CURVES" : "36-VOX",
-               leftCol.withTop(leftCol.getY() + 9.0f).withHeight(10.0f), juce::Justification::centred);
+    const juce::String modeTxt = proc.isUnisonActive()
+        ? ((proc.isUnisonPoly() ? "UNI-" : "MON-") + juce::String(proc.getActiveUnisonVoiceCount()))
+        : juce::String(dm12::polyModeName(prog.get(dm12::P_POLY_MODE)));
+    const int uniModel = proc.getAnalogUnisonModel();
+    const juce::String subModeTxt = state.envCurvesMode ? "CURVES"
+        : (proc.isUnisonActive() && uniModel > 0 ? (uniModel == 2 ? "ANLG-F" : "ANALOG") : "36-VOX");
+    g.drawText(modeTxt, leftCol.withHeight(10.0f), juce::Justification::centred);
+    g.drawText(subModeTxt, leftCol.withTop(leftCol.getY() + 9.0f).withHeight(10.0f), juce::Justification::centred);
 
     const uint8_t curByte = proc.getRawParam(lastOff);
     const uint8_t stoByte = stored.get(lastOff);

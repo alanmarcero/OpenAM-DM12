@@ -336,6 +336,7 @@ struct Dm12Program {
     std::array<uint8_t, RAW_PROGRAM_SIZE> raw{};
     std::array<uint8_t, 3> v7Tail{0, 0, 0}; // bytes 242..244 preserved for v7 bit-exact round-trip
     uint8_t protocolVersion = 7;            // 6 or 7
+    uint8_t unpackedSize = 0;               // 0 = version default, or 242..245 preserved from SysEx
     uint8_t bank = 0;                       // 0..7
     uint8_t programNumber = 0;              // 0..127
     uint8_t deviceId = 0;                   // 0..15 or 127

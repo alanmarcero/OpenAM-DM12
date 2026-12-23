@@ -97,9 +97,9 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     proc.setUserBanksFolderForTesting(tmpDir.getChildFile("UserBanks"));
     proc.prepareToPlay(48000.0, 256);
 
-    // 1. Bundled factory banks loaded (4 x 128 = 512 slots)
-    check(proc.getNumBanks() == 4, "Expected 4 embedded factory banks");
-    for (int b = 0; b < 4; ++b) {
+    // 1. Bundled factory banks loaded (5 x 128 = 640 slots)
+    check(proc.getNumBanks() == 5, "Expected 5 embedded factory banks");
+    for (int b = 0; b < 5; ++b) {
         check(proc.getBankSize(b) == 128, "Factory bank " + juce::String(b) + " must contain 128 patches");
     }
 

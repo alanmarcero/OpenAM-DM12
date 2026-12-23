@@ -83,7 +83,35 @@ double highFreqEnergy(const std::vector<float> &sig)
 
 void testAnalogUnison()
 {
-    auto render = [](int mode, int model, int reset, int detune) {
+    {
+        Dm12Engine defEng;
+        check(defEng.analogUnisonModel() == 1, "Dm12Engine must default to Analog Unison model 1");
+    }
+
+    auto renderMonoSum = [](Dm12Engine &eng, int totalSamples, std::vector<float> &monoOut) {
+        constexpr int kBlock = 128;
+        std::vector<float> l(kBlock), r(kBlock);
+        monoOut.clear();
+        monoOut.reserve(static_cast<size_t>(totalSamples));
+        int done = 0;
+        bool finite = true;
+        float peak = 0.0f;
+        while (done < totalSamples) {
+            const int n = std::min(kBlock, totalSamples - done);
+            eng.render(l.data(), r.data(), n);
+            for (int i = 0; i < n; ++i) {
+                const float li = l[static_cast<size_t>(i)];
+                const float ri = r[static_cast<size_t>(i)];
+                if (!std::isfinite(li) || !std::isfinite(ri)) finite = false;
+                peak = std::max(peak, std::max(std::abs(li), std::abs(ri)));
+                monoOut.push_back(0.5f * (li + ri));
+            }
+            done += n;
+        }
+        check(finite && peak < 1.5f, "Analog unison stereo render must stay finite and within headroom");
+    };
+
+    auto render = [&](int mode, int model, int reset, int detune, uint8_t panSpread = 128) {
         Dm12Engine eng;
         eng.prepare(48000.0, 128);
         auto p = Dm12Program::initProgram();
@@ -91,7 +119,7 @@ void testAnalogUnison()
         p.set(P_OSC1_SAW_EN, 1);
         p.set(P_OSC1_PULSE_EN, 0);
         p.set(P_OSC2_LEVEL, 0);
-        p.set(P_VCA_PAN_SPREAD, 0);
+        p.set(P_VCA_PAN_SPREAD, panSpread);
         p.set(P_OSC_KEY_RESET, reset);
         p.set(P_UNISON_DETUNE, detune);
         p.set(P_ENV1_A, 0);
@@ -101,20 +129,154 @@ void testAnalogUnison()
         eng.setAnalogUnison(model, 1.0f, 1.0f);
         eng.noteOn(60, 0.9f);
         std::vector<float> mono;
-        const auto st = renderSamples(eng, detune ? 96000 : 4800, &mono);
-        check(st.allFinite && st.peak < 1.5f, "Analog unison must stay finite and within headroom");
-        if (model && !reset)
-            check(st.rmsL > 0.005, "Analog unison should not cancel at zero detune");
+        renderMonoSum(eng, detune ? 96000 : 4800, mono);
+        if (model && !reset) {
+            double s2 = 0.0;
+            for (float x : mono) s2 += static_cast<double>(x) * x;
+            check(std::sqrt(s2 / mono.size()) > 0.005, "Analog unison should not cancel at zero detune");
+        }
         return mono;
     };
-    for (int mode : {POLY_UNI2, POLY_UNI3, POLY_UNI4, POLY_UNI6, POLY_UNI12, POLY_MONO4}) {
+    for (int mode : {POLY_UNI2, POLY_UNI3, POLY_UNI4, POLY_UNI6, POLY_UNI12, POLY_MONO2, POLY_MONO4}) {
         render(mode, 1, 0, 0);
         check(render(mode, 1, 1, 0) == render(mode, 0, 1, 0), "Honor explicit DCO key reset");
     }
-    for (int mode : {POLY_UNI4, POLY_UNI12}) {
-        const double dip = unison_test::dipDb(render(mode, 1, 0, 51));
-        check(dip > -7.0 && dip > unison_test::dipDb(render(mode, 0, 0, 51)),
-              "Analog DCO fundamental dip " + std::to_string(dip));
+    for (int mode : {POLY_UNI2, POLY_UNI3, POLY_UNI4, POLY_UNI6, POLY_UNI12, POLY_MONO2, POLY_MONO3}) {
+        const double dipCenter = unison_test::dipDb(render(mode, 1, 0, 51, 128));
+        const double dipClassic = unison_test::dipDb(render(mode, 0, 0, 51, 128));
+        const double dipWideMono = unison_test::dipDb(render(mode, 1, 0, 51, 255));
+        check(dipCenter > -7.0 && dipCenter > dipClassic,
+              "Analog DCO fundamental dip mode " + std::to_string(mode) + ": " + std::to_string(dipCenter)
+              + " vs classic " + std::to_string(dipClassic));
+        check(dipWideMono > -7.0,
+              "Wide stereo Analog Unison mono-sum dip mode " + std::to_string(mode) + ": " + std::to_string(dipWideMono));
+    }
+
+    // Dual-DCO UNI-2 with zero detune & zero patch drift (classic AA1 Juno/Brass case) must never phase-cancel OSC 2 or f0
+    {
+        auto runDualUni2 = [&](int model) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 128);
+            auto p = Dm12Program::initProgram();
+            p.set(P_POLY_MODE, POLY_UNI2);
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC2_LEVEL, 240);
+            p.set(P_OSC2_PITCH, 128);
+            p.set(P_UNISON_DETUNE, 0);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_VCA_PAN_SPREAD, 128);
+            p.set(P_VCF_FREQ, 220);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            eng.loadProgram(p);
+            eng.setVintageDrift(0.0f);
+            eng.setAnalogUnison(model, 1.0f, 1.0f);
+            eng.noteOn(48, 0.9f);
+            std::vector<float> mono;
+            renderMonoSum(eng, 96000, mono);
+            return mono;
+        };
+        const auto anlg = runDualUni2(1);
+        const auto clas = runDualUni2(0);
+        auto fundRms = [](const std::vector<float> &sig, double hz) {
+            double re = 0.0, im = 0.0;
+            const double w = 6.283185307179586 * hz / 48000.0;
+            for (size_t i = 0; i < 4800; ++i) {
+                re += sig[i] * std::cos(w * static_cast<double>(i));
+                im += sig[i] * std::sin(w * static_cast<double>(i));
+            }
+            return std::hypot(re, im) / 2400.0;
+        };
+        check(fundRms(anlg, 130.81278) > fundRms(clas, 130.81278) * 4.0 && unison_test::dipDb(anlg, 130.81278) > -7.0,
+              "Dual-DCO UNI-2 at zero detune must retain full fundamental without 180-deg phase cancellation");
+    }
+
+    // Dual-resonator Body must stabilize both main (C4) and sub-octave OSC 2 (-12 st, C3) simultaneously
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 128);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_UNI4);
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC2_LEVEL, 230);
+        p.set(P_OSC2_PITCH, 0); // -12 st sub-octave
+        p.set(P_UNISON_DETUNE, 64);
+        p.set(P_VCA_PAN_SPREAD, 220);
+        p.set(P_VCF_FREQ, 230);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.noteOn(60, 0.9f);
+        std::vector<float> mono;
+        renderMonoSum(eng, 96000, mono);
+        check(unison_test::dipDb(mono, 261.625565) > -7.0 && unison_test::dipDb(mono, 130.81278) > -7.0,
+              "Dual-resonator Body must stabilize both main C4 and sub-octave C3 fundamentals");
+    }
+
+    // Custom unisonVoicesOverride (8 & 24 voices) and click-free live Mono Unison stack resize
+    {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 128);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, POLY_UNI6);
+        p.set(P_UNISON_DETUNE, 70);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        eng.loadProgram(p);
+        eng.setUnisonVoicesOverride(8);
+        eng.noteOn(60, 0.9f);
+        eng.noteOn(64, 0.9f);
+        (void)renderSamples(eng, 1024);
+        check(eng.activeVoiceCount() == 16, "Poly Unison override=8 x 2 notes must trigger 16 voices");
+
+        eng.reset();
+        p.set(P_POLY_MODE, POLY_MONO4);
+        p.set(P_ENV1_R, 40);
+        eng.loadProgram(p);
+        eng.setUnisonVoicesOverride(4);
+        eng.noteOn(48, 0.9f);
+        std::vector<float> segA, segB;
+        (void)renderSamples(eng, 2048, &segA);
+        eng.setUnisonVoicesOverride(24);
+        const auto st24 = renderSamples(eng, 2048, &segB);
+        const float boundaryJump = std::abs(segB.front() - segA.back());
+        check(st24.allFinite && eng.activeVoiceCount() == 24 && boundaryJump < 0.25f,
+              "Live Mono Unison resize 4 -> 24 voices must stay finite and click-free (jump=" + std::to_string(boundaryJump) + ")");
+    }
+
+    // 16 consecutive staccato dual-DCO attacks in POLY_UNI2 and POLY_MONO2 must have consistent attack punch (no 180-deg nulls)
+    for (int mode : {POLY_UNI2, POLY_MONO2}) {
+        Dm12Engine eng;
+        eng.prepare(48000.0, 128);
+        auto p = Dm12Program::initProgram();
+        p.set(P_POLY_MODE, mode);
+        p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC2_LEVEL, 235);
+        p.set(P_OSC2_PITCH, 128);
+        p.set(P_UNISON_DETUNE, 55);
+        p.set(P_VCA_PAN_SPREAD, 128);
+        p.set(P_VCF_FREQ, 230);
+        p.set(P_ENV1_A, 0);
+        p.set(P_ENV1_S, 255);
+        p.set(P_ENV1_R, 25);
+        eng.loadProgram(p);
+
+        std::vector<double> hitRms;
+        for (int hit = 0; hit < 16; ++hit) {
+            eng.noteOn(48 + (hit % 3) * 2, 0.9f);
+            std::vector<float> atk;
+            renderMonoSum(eng, 2400, atk); // 50 ms attack window
+            double s2 = 0.0;
+            for (float x : atk) s2 += static_cast<double>(x) * x;
+            hitRms.push_back(std::sqrt(s2 / atk.size()));
+            eng.noteOff(48 + (hit % 3) * 2);
+            std::vector<float> gap;
+            renderMonoSum(eng, 1100 + (hit * 437) % 1900, gap);
+        }
+        std::sort(hitRms.begin(), hitRms.end());
+        const double minAttackDb = 20.0 * std::log10(hitRms.front() / std::max(1e-9, hitRms[hitRms.size() / 2]));
+        check(minAttackDb > -4.0,
+              "Staccato unison attack drop too deep for mode " + std::to_string(mode) + ": " + std::to_string(minAttackDb) + " dB");
     }
 }
 
@@ -1652,10 +1814,11 @@ void testRenderRealSyxBank(const std::string &path)
             ++audibleCount;
         } else {
             ++silentCount;
-            // Behringer Synth Wizards slot 24 'LEON?' has zero osc/noise and 2-pole VCF RES=228 (< self-osc threshold).
+            // Behringer Synth Wizards slot 24 'LEON?' has zero osc/noise and 2-pole VCF RES=228 (< self-osc threshold);
+            // AA1 Classic Analog pads 100 patches out to 128 slots with 28 blank-named osc-less trailing slots.
             const bool isOscLess = bank[i].get(P_OSC1_SAW_EN) == 0 && bank[i].get(P_OSC1_PULSE_EN) == 0
                 && bank[i].get(P_OSC2_LEVEL) == 0 && bank[i].get(P_NOISE_LEVEL) == 0;
-            const bool isKnownSilent = isOscLess && name == "LEON?" && bank[i].get(P_VCF_RES) == 228;
+            const bool isKnownSilent = isOscLess && (name.empty() || (name == "LEON?" && bank[i].get(P_VCF_RES) == 228));
             if (!isKnownSilent) {
                 ++unexpectedSilentCount;
             }

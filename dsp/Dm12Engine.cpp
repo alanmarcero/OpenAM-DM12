@@ -367,6 +367,8 @@ void Dm12Engine::reset()
         v.lastLfo1Mod = LfoModCache{};
         v.lastLfo2Mod = LfoModCache{};
         v.smoothInit = false;
+        v.lastLoGainL = 0.0f;
+        v.lastLoGainR = 0.0f;
         v.stealFade = 1.0f;
         v.lastLevel = 0.0f;
         v.pinkB0 = v.pinkB1 = v.pinkB2 = 0.0f;
@@ -400,6 +402,11 @@ void Dm12Engine::reset()
     globalSeqSlewMod_ = 0.0f;
     lastGlobalLfo1Mod_ = LfoModCache{};
     lastGlobalLfo2Mod_ = LfoModCache{};
+    sumStage_ = {};
+    analogTime_ = 0.0;
+    thermal_ = 0.0f;
+    voiceRobin_ = 0;
+    unisonSmoothSnap_ = true;
     telemetry_ = Telemetry{};
 }
 
@@ -407,6 +414,8 @@ void Dm12Engine::loadProgram(const Dm12Program &program)
 {
     const bool arpWasOn = program_.get(P_ARP_ON) != 0;
     program_ = program;
+    unisonVoicesOverride_ = 0;
+    unisonSmoothSnap_ = true;
     if (arpWasOn && program_.get(P_ARP_ON) == 0) {
         stopArpActiveNotes(blockSampleOffset_);
     }
@@ -438,6 +447,10 @@ void Dm12Engine::setParam(int offset, uint8_t value) noexcept
     }
     if (offset == P_ARP_MODE || offset == P_ARP_OCTAVES) {
         rebuildArpSequence();
+    }
+    if (offset == P_POLY_MODE && prev != value) {
+        unisonVoicesOverride_ = 0;
+        syncMonoUnisonStack();
     }
 }
 
@@ -533,7 +546,17 @@ void Dm12Engine::setVintageDrift(float norm01) noexcept
 
 void Dm12Engine::setAnalogUnison(int model, float vintage, float body) noexcept
 {
-    unison_ = {model, std::clamp(vintage, 0.0f, 1.0f), std::clamp(body, 0.0f, 1.0f)};
+    unison_ = {std::clamp(model, 0, 2), std::clamp(vintage, 0.0f, 1.0f), std::clamp(body, 0.0f, 1.0f)};
+}
+
+void Dm12Engine::setUnisonVoicesOverride(int count) noexcept
+{
+    const int clamped = (count <= 1) ? 0 : std::clamp(count, 2, 24);
+    if (unisonVoicesOverride_ == clamped) {
+        return;
+    }
+    unisonVoicesOverride_ = clamped;
+    syncMonoUnisonStack();
 }
 
 void Dm12Engine::setVoiceSpread(float norm01) noexcept
@@ -677,37 +700,43 @@ void Dm12Engine::learnChordFromHeldNotes() noexcept
 
 int Dm12Engine::maxVoiceLimitForMode() const noexcept
 {
+    const int uni = unisonCountForMode();
     int modeLimit = MAX_VOICES;
     switch (program_.get(P_POLY_MODE)) {
         case POLY_6:     modeLimit = 6; break;
         case POLY_8:     modeLimit = 8; break;
         case POLY_MONO:  modeLimit = 1; break;
-        case POLY_MONO2: modeLimit = 2; break;
-        case POLY_MONO3: modeLimit = 3; break;
-        case POLY_MONO4: modeLimit = 4; break;
-        case POLY_MONO6: modeLimit = 6; break;
+        case POLY_MONO2:
+        case POLY_MONO3:
+        case POLY_MONO4:
+        case POLY_MONO6: modeLimit = uni; break;
         default:         modeLimit = MAX_VOICES; break;
     }
     if (polyphonyLimit_ > 0) {
-        return std::min(modeLimit, std::max(unisonCountForMode(), polyphonyLimit_));
+        modeLimit = std::min(modeLimit, std::max(uni, polyphonyLimit_));
+    }
+    if (uni > 1 && modeLimit > uni) {
+        modeLimit = (modeLimit / uni) * uni;
     }
     return modeLimit;
 }
 
 int Dm12Engine::unisonCountForMode() const noexcept
 {
+    int base = 1;
     switch (program_.get(P_POLY_MODE)) {
         case POLY_UNI2:
-        case POLY_MONO2: return 2;
+        case POLY_MONO2: base = 2; break;
         case POLY_UNI3:
-        case POLY_MONO3: return 3;
+        case POLY_MONO3: base = 3; break;
         case POLY_UNI4:
-        case POLY_MONO4: return 4;
+        case POLY_MONO4: base = 4; break;
         case POLY_UNI6:
-        case POLY_MONO6: return 6;
-        case POLY_UNI12: return 12;
+        case POLY_MONO6: base = 6; break;
+        case POLY_UNI12: base = 12; break;
         default:         return 1;
     }
+    return unisonVoicesOverride_ >= 2 ? unisonVoicesOverride_ : base;
 }
 
 const ArpPattern &Dm12Engine::presetArpPattern(int index) noexcept
@@ -797,6 +826,156 @@ int Dm12Engine::allocateVoiceSlot(int maxVoices)
     return best;
 }
 
+void Dm12Engine::resumeFreeRunCard(int slot, float fallbackNote) noexcept
+{
+    auto &v = voices_[static_cast<size_t>(slot)];
+    if (v.active) {
+        return;
+    }
+    const double seconds = static_cast<double>(v.idleSamples) / sampleRate_;
+    auto resume = [&](float phase, float &hz, uint32_t lane) {
+        if (hz <= 0.0f) {
+            phase = 0.5f + 0.5f * openam_unison::trim(static_cast<uint32_t>(slot), lane);
+            hz = midiNoteToHz(fallbackNote);
+        }
+        const double turns = phase + seconds * hz;
+        return static_cast<float>(turns - std::floor(turns));
+    };
+    v.osc1Phase = resume(v.osc1Phase, v.lastHz1, 13);
+    v.osc2Phase = resume(v.osc2Phase, v.lastHz2, 14);
+    v.idleSamples = 0;
+}
+
+void Dm12Engine::evalCardPhasor(int slot, float &outX, float &outY) const noexcept
+{
+    const auto &v = voices_[static_cast<size_t>(slot)];
+    const bool sawEn = program_.get(P_OSC1_SAW_EN) != 0;
+    const bool pulseEn = program_.get(P_OSC1_PULSE_EN) != 0;
+    const bool syncEn = program_.get(P_OSC_SYNC_EN) != 0;
+    const float osc2Lvl = static_cast<float>(program_.get(P_OSC2_LEVEL)) / 255.0f;
+    const float osc1RangeSt = oscRangeSemitones(program_.get(P_OSC1_RANGE));
+    const float osc2PitchDiff = std::fabs(oscRangeSemitones(program_.get(P_OSC2_RANGE))
+                                        + osc2PitchSemitones(program_.get(P_OSC2_PITCH)) - osc1RangeSt);
+
+    float z1r = 0.0f, z1i = 0.0f;
+    if (sawEn) {
+        z1i += 0.63661977f;
+    }
+    if (pulseEn) {
+        const float pwmBase = (program_.get(P_OSC1_PWM_SRC) == 0)
+            ? (static_cast<float>(program_.get(P_OSC1_PWM_DEPTH)) / 255.0f)
+            : 0.0f;
+        const float d = std::clamp(0.50f + pwmBase * 0.45f, 0.05f, 0.95f);
+        z1r += 0.5411268f * std::sin(kTwoPi * d);
+        z1i -= 0.5411268f * (1.0f - std::cos(kTwoPi * d));
+    }
+    const float osc1Scale = 0.65f * ((sawEn && pulseEn) ? 0.68f : 1.0f);
+    z1r *= osc1Scale;
+    z1i *= osc1Scale;
+    const float mag1 = std::hypot(z1r, z1i);
+
+    float mag2 = 0.0f;
+    if (osc2Lvl > 0.01f && (!syncEn || mag1 < 1e-5f) && (mag1 < 1e-5f || osc2PitchDiff < 0.35f)) {
+        const float tmodBase = (program_.get(P_OSC2_TMOD_SRC) == 0)
+            ? (static_cast<float>(program_.get(P_OSC2_TMOD_DEPTH)) / 255.0f)
+            : 0.0f;
+        const float w = std::clamp(tmodBase * 0.30f, 0.0f, 0.30f);
+        mag2 = 0.60f * osc2Lvl * 1.2732395f * std::max(0.15f, 1.0f - 2.0f * std::sin(0.5f * kPi * w));
+    }
+
+    if (mag1 < 1e-5f && mag2 < 1e-5f) {
+        const float a = kTwoPi * v.osc1Phase;
+        outX = std::cos(a);
+        outY = std::sin(a);
+        return;
+    }
+
+    const float a1 = kTwoPi * v.osc1Phase;
+    const float c1 = std::cos(a1), s1 = std::sin(a1);
+    float rx = z1r * c1 - z1i * s1;
+    float ry = z1r * s1 + z1i * c1;
+    if (mag2 > 0.0f) {
+        const float a2 = kTwoPi * v.osc2Phase;
+        rx += mag2 * std::sin(a2);
+        ry -= mag2 * std::cos(a2);
+    }
+    const float norm = 1.0f / std::max(1e-5f, mag1 + mag2);
+    outX = rx * norm;
+    outY = ry * norm;
+}
+
+void Dm12Engine::syncMonoUnisonStack() noexcept
+{
+    if (!isMonoMode() || !voices_[0].active || !voices_[0].gate) {
+        return;
+    }
+    const int newCount = unisonCountForMode();
+    const auto &lead = voices_[0];
+    const bool freeRun = unison_.model > 0 && newCount > 1 && program_.get(P_OSC_KEY_RESET) == 0;
+    for (int u = 0; u < newCount; ++u) {
+        auto &v = voices_[static_cast<size_t>(u)];
+        if (v.active && v.gate) {
+            v.unisonIndex = u;
+            v.unisonCount = newCount;
+            if (v.tuningSlot >= newCount) {
+                v.tuningSlot = u;
+            }
+            continue;
+        }
+        if (freeRun) {
+            resumeFreeRunCard(u, lead.targetNote);
+        } else if (!v.active) {
+            v.osc1Phase = static_cast<float>(u) / static_cast<float>(std::max(1, newCount));
+            v.osc2Phase = std::fmod(v.osc1Phase + 0.37f, 1.0f);
+        }
+        v.active = true;
+        v.gate = true;
+        v.sustained = false;
+        v.arpOwned = lead.arpOwned;
+        v.midiNote = lead.midiNote;
+        v.sourceKey = lead.sourceKey;
+        v.midiChannel = lead.midiChannel;
+        v.unisonIndex = u;
+        v.unisonCount = newCount;
+        v.tuningSlot = u;
+        v.age = ++voiceAgeCounter_;
+        v.velocity = lead.velocity;
+        v.latchedPitchWheel = lead.latchedPitchWheel;
+        v.latchedMpeBend = lead.latchedMpeBend;
+        v.targetNote = lead.targetNote;
+        v.currentNote1 = lead.currentNote1;
+        v.currentNote2 = lead.currentNote2;
+        v.portaStartNote = lead.portaStartNote;
+        v.env1 = lead.env1;
+        v.env2 = lead.env2;
+        v.env3 = lead.env3;
+        v.body = {};
+        v.vcf.reset();
+        v.stealFade = 0.0f;
+        v.lastGainL = v.lastGainR = 0.0f;
+        v.lastLoGainL = v.lastLoGainR = 0.0f;
+        v.smoothInit = true;
+    }
+    for (int i = newCount; i < MAX_VOICES; ++i) {
+        auto &v = voices_[static_cast<size_t>(i)];
+        if (!v.active || !v.gate) {
+            continue;
+        }
+        v.gate = false;
+        if (program_.get(P_ENV_TRIG_MODE) != 3) {
+            v.env1.stage = EnvState::Release;
+            v.env1.stagePhase = 0.0f;
+            v.env1.startLevel = v.env1.level;
+            v.env2.stage = EnvState::Release;
+            v.env2.stagePhase = 0.0f;
+            v.env2.startLevel = v.env2.level;
+            v.env3.stage = EnvState::Release;
+            v.env3.stagePhase = 0.0f;
+            v.env3.startLevel = v.env3.level;
+        }
+    }
+}
+
 void Dm12Engine::triggerEnvelope(EnvState &env, bool hardReset) noexcept
 {
     env.stage = EnvState::Attack;
@@ -840,22 +1019,23 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
     const float fixedOffset = portaFixedOffsetSemitones(portaMode);
 
     const bool freeRun = unison_.model && uniCount > 1 && !keyReset;
-    bool select = freeRun && uniCount >= 4 && program_.get(P_PORTA_TIME) == 0
-               && !program_.get(P_OSC_SYNC_EN) && program_.get(P_OSC2_LEVEL) < 64
-               && (program_.get(P_OSC1_SAW_EN) || program_.get(P_OSC1_PULSE_EN));
+    bool select = freeRun && program_.get(P_PORTA_TIME) == 0 && !program_.get(P_OSC_SYNC_EN)
+               && (program_.get(P_OSC1_SAW_EN) || program_.get(P_OSC1_PULSE_EN) || program_.get(P_OSC2_LEVEL) > 0);
     int cards[MAX_VOICES];
     auto assignRoles = [&] {
         if (!select)
             return;
-        float phases[MAX_VOICES];
+        float px[MAX_VOICES], py[MAX_VOICES];
         int roles[MAX_VOICES];
         for (int i = 0; i < uniCount; ++i)
-            phases[i] = voices_[static_cast<size_t>(cards[i])].osc1Phase;
+            evalCardPhasor(cards[i], px[i], py[i]);
+        const bool osc1Aud = program_.get(P_OSC1_SAW_EN) != 0 || program_.get(P_OSC1_PULSE_EN) != 0;
+        const float rangeSt = osc1Aud ? oscRangeSemitones(program_.get(P_OSC1_RANGE))
+                                      : (oscRangeSemitones(program_.get(P_OSC2_RANGE)) + osc2PitchSemitones(program_.get(P_OSC2_PITCH)));
         const float hz = midiNoteToHz(tunedMidiNote(static_cast<float>(clampedNote))
-                         + oscRangeSemitones(program_.get(P_OSC1_RANGE))
-                         + static_cast<float>(program_.transposeSemitones() + globalTranspose_));
+                         + rangeSt + static_cast<float>(program_.transposeSemitones() + globalTranspose_));
         const float cents = static_cast<float>(program_.get(P_UNISON_DETUNE)) * (50.0f / 255.0f);
-        openam_unison::chooseSlots(roles, phases, uniCount, hz, cents, unison_, static_cast<uint32_t>(voiceAgeCounter_));
+        openam_unison::chooseSlotsPhasors(roles, px, py, uniCount, hz, cents, unison_, static_cast<uint32_t>(voiceAgeCounter_));
         for (int i = 0; i < uniCount; ++i)
             voices_[static_cast<size_t>(cards[i])].tuningSlot = roles[i];
     };
@@ -863,6 +1043,9 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
     auto initVoice = [&](int slot, int uniIdx, bool isLegatoReuse) {
         auto &v = voices_[static_cast<size_t>(slot)];
         const bool wasActive = v.active;
+        if (!isLegatoReuse && freeRun && !wasActive) {
+            resumeFreeRunCard(slot, static_cast<float>(clampedNote));
+        }
         v.active = true;
         v.gate = true;
         v.sustained = false;
@@ -871,7 +1054,8 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
         v.sourceKey = sourceKey;
         v.midiChannel = std::clamp(midiChannel, 0, 15);
         cards[uniIdx] = slot;
-        select = select && !wasActive;
+        if (isLegatoReuse)
+            select = false;
         if (!isLegatoReuse || v.unisonCount != uniCount)
             v.tuningSlot = uniIdx;
         v.unisonIndex = uniIdx;
@@ -903,20 +1087,7 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
 
         if (!isLegatoReuse) {
             v.body = {};
-            if (freeRun && !wasActive) {
-                // Skip the silent interval at the last measured DCO frequencies.
-                const double seconds = static_cast<double>(v.idleSamples) / sampleRate_;
-                auto resume = [&](float phase, float hz, uint32_t lane) {
-                    if (hz <= 0.0f) {
-                        phase = 0.5f + 0.5f * openam_unison::trim(static_cast<uint32_t>(slot), lane);
-                        hz = midiNoteToHz(v.targetNote);
-                    }
-                    const double turns = phase + seconds * hz;
-                    return static_cast<float>(turns - std::floor(turns));
-                };
-                v.osc1Phase = resume(v.osc1Phase, v.lastHz1, 13);
-                v.osc2Phase = resume(v.osc2Phase, v.lastHz2, 14);
-            } else if (keyReset || !wasActive) {
+            if (!freeRun && (keyReset || !wasActive)) {
                 v.osc1Phase = keyReset ? 0.0f : static_cast<float>(uniIdx) / static_cast<float>(std::max(1, uniCount));
                 v.osc2Phase = keyReset ? 0.0f : std::fmod(v.osc1Phase + 0.37f, 1.0f);
             }
@@ -967,8 +1138,44 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
     };
 
     if (mono) {
+        float monoSumX = 0.0f, monoSumY = 0.0f;
         for (int u = 0; u < uniCount; ++u) {
             const bool legato = voices_[static_cast<size_t>(u)].active && voices_[static_cast<size_t>(u)].gate;
+            if (!legato && freeRun && !anyGateHeld && uniCount < MAX_VOICES) {
+                resumeFreeRunCard(u, static_cast<float>(clampedNote));
+                float cx = 0.0f, cy = 0.0f;
+                evalCardPhasor(u, cx, cy);
+                const float mag2 = cx * cx + cy * cy;
+                const float sumMag2 = monoSumX * monoSumX + monoSumY * monoSumY;
+                const bool bad = (mag2 < 0.35f)
+                    || (u > 0 && sumMag2 > 1e-4f && (cx * monoSumX + cy * monoSumY) < -0.15f * std::sqrt(mag2 * sumMag2));
+                if (bad) {
+                    const int pool = MAX_VOICES - uniCount;
+                    for (int step = 0; step < pool; ++step) {
+                        const int cand = uniCount + ((voiceRobin_ + step) % pool);
+                        if (voices_[static_cast<size_t>(cand)].active) {
+                            continue;
+                        }
+                        resumeFreeRunCard(cand, static_cast<float>(clampedNote));
+                        float kx = 0.0f, ky = 0.0f;
+                        evalCardPhasor(cand, kx, ky);
+                        const float kMag2 = kx * kx + ky * ky;
+                        if (kMag2 >= 0.35f && (u == 0 || sumMag2 <= 1e-4f
+                            || (kx * monoSumX + ky * monoSumY) >= -0.15f * std::sqrt(kMag2 * sumMag2))) {
+                            std::swap(voices_[static_cast<size_t>(u)].osc1Phase, voices_[static_cast<size_t>(cand)].osc1Phase);
+                            std::swap(voices_[static_cast<size_t>(u)].osc2Phase, voices_[static_cast<size_t>(cand)].osc2Phase);
+                            std::swap(voices_[static_cast<size_t>(u)].lastHz1, voices_[static_cast<size_t>(cand)].lastHz1);
+                            std::swap(voices_[static_cast<size_t>(u)].lastHz2, voices_[static_cast<size_t>(cand)].lastHz2);
+                            voiceRobin_ = (voiceRobin_ + step + 1) % MAX_VOICES;
+                            cx = kx;
+                            cy = ky;
+                            break;
+                        }
+                    }
+                }
+                monoSumX += cx;
+                monoSumY += cy;
+            }
             initVoice(u, u, legato);
         }
         assignRoles();
@@ -981,16 +1188,63 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
 
     // Poly / Unison: never overwrite a held voice belonging to a DIFFERENT sourceKey
     int reused = 0;
+    float sumX = 0.0f, sumY = 0.0f;
     for (int i = 0; i < maxLimit && reused < uniCount; ++i) {
         auto &v = voices_[static_cast<size_t>(i)];
         const bool sameOwner = (!v.gate) || (v.sourceKey == sourceKey && (!mpeEnabled_ || v.midiChannel == midiChannel));
         if (v.active && v.midiNote == clampedNote && v.arpOwned == arpOwned && sameOwner) {
             initVoice(i, reused, false);
+            if (freeRun) {
+                float cx = 0.0f, cy = 0.0f;
+                evalCardPhasor(i, cx, cy);
+                sumX += cx;
+                sumY += cy;
+            }
             ++reused;
         }
     }
     for (int u = reused; u < uniCount; ++u) {
-        const int slot = allocateVoiceSlot(maxLimit);
+        int slot = -1;
+        if (freeRun) {
+            int bestSlot = -1;
+            float bestScore = -1e9f;
+            const float sumMag2 = sumX * sumX + sumY * sumY;
+            for (int step = 0; step < maxLimit; ++step) {
+                const int cand = (voiceRobin_ + step) % maxLimit;
+                if (voices_[static_cast<size_t>(cand)].active) {
+                    continue;
+                }
+                resumeFreeRunCard(cand, static_cast<float>(clampedNote));
+                float cx = 0.0f, cy = 0.0f;
+                evalCardPhasor(cand, cx, cy);
+                const float mag2 = cx * cx + cy * cy;
+                const float rx = sumX + cx, ry = sumY + cy;
+                const float resPow = rx * rx + ry * ry;
+                const float score = (u == 0) ? mag2 : (resPow + 0.35f * mag2);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestSlot = cand;
+                }
+                const bool healthyCard = mag2 >= 0.35f;
+                const bool nonOpposing = (u == 0) || (sumMag2 < 1e-4f)
+                    || ((cx * sumX + cy * sumY) >= -0.15f * std::sqrt(mag2 * sumMag2));
+                if (healthyCard && nonOpposing) {
+                    bestSlot = cand;
+                    break;
+                }
+            }
+            if (bestSlot >= 0) {
+                slot = bestSlot;
+                voiceRobin_ = (slot + 1) % maxLimit;
+                float cx = 0.0f, cy = 0.0f;
+                evalCardPhasor(slot, cx, cy);
+                sumX += cx;
+                sumY += cy;
+            }
+        }
+        if (slot < 0) {
+            slot = allocateVoiceSlot(maxLimit);
+        }
         initVoice(slot, u, false);
     }
     assignRoles();
@@ -1510,14 +1764,19 @@ float Dm12Engine::warpCurve(float t, float curveNorm) noexcept
 }
 
 float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt,
-                                  const ModAccum &mod, float paramDrift, float dispEnvScale) noexcept
+                                  const ModAccum &mod, float paramDrift, float dispEnvScale,
+                                  uint32_t card, float analogVintage) noexcept
 {
     const int base = P_ENV1_A + envIdx * 9;
     const float dispOff = dispEnvScale * vintageDrift_;
-    const float aNorm = std::clamp(static_cast<float>(program_.get(base + 0)) / 255.0f + mod.envA[envIdx] + paramDrift * 0.04f + dispOff, 0.0f, 1.0f);
-    const float dNorm = std::clamp(static_cast<float>(program_.get(base + 1)) / 255.0f + mod.envD[envIdx] + paramDrift * 0.04f + dispOff, 0.0f, 1.0f);
+    const uint32_t laneBase = 5u + static_cast<uint32_t>(envIdx) * 3u;
+    const float trimA = analogVintage > 0.0f ? 0.004f * analogVintage * openam_unison::trim(card, laneBase) : dispOff;
+    const float trimD = analogVintage > 0.0f ? 0.003f * analogVintage * openam_unison::trim(card, laneBase + 1u) : dispOff;
+    const float trimR = analogVintage > 0.0f ? 0.003f * analogVintage * openam_unison::trim(card, laneBase + 2u) : dispOff;
+    const float aNorm = std::clamp(static_cast<float>(program_.get(base + 0)) / 255.0f + mod.envA[envIdx] + paramDrift * 0.04f + trimA, 0.0f, 1.0f);
+    const float dNorm = std::clamp(static_cast<float>(program_.get(base + 1)) / 255.0f + mod.envD[envIdx] + paramDrift * 0.04f + trimD, 0.0f, 1.0f);
     const float sNorm = std::clamp(static_cast<float>(program_.get(base + 2)) / 255.0f + mod.envS[envIdx], 0.0f, 1.0f);
-    const float rNorm = std::clamp(static_cast<float>(program_.get(base + 3)) / 255.0f + mod.envR[envIdx] + dispOff, 0.0f, 1.0f);
+    const float rNorm = std::clamp(static_cast<float>(program_.get(base + 3)) / 255.0f + mod.envR[envIdx] + trimR, 0.0f, 1.0f);
 
     const float aCurve = std::clamp((static_cast<float>(program_.get(base + 5)) - 128.0f) / 127.0f + mod.envAC[envIdx], -1.0f, 1.0f);
     const float dCurve = std::clamp((static_cast<float>(program_.get(base + 6)) - 128.0f) / 127.0f + mod.envDC[envIdx], -1.0f, 1.0f);
@@ -2205,8 +2464,13 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
     const float vcaLvlGain = std::pow(10.0f, vcaLvlDb * (1.0f / 20.0f));
     const float vcaEnvDepBase = static_cast<float>(program_.get(P_VCA_ENV_DEPTH)) / 255.0f;
     const float vcaVelSens = static_cast<float>(program_.get(P_VCA_VEL_SENS)) / 255.0f;
-    const float panSpreadBase = (static_cast<float>(program_.get(P_VCA_PAN_SPREAD)) - 128.0f) / 127.0f;
-    const float uniDetuneBase = static_cast<float>(program_.get(P_UNISON_DETUNE)) / 255.0f;
+    const float panSpreadTarget = (static_cast<float>(program_.get(P_VCA_PAN_SPREAD)) - 128.0f) / 127.0f;
+    const float uniDetuneTarget = static_cast<float>(program_.get(P_UNISON_DETUNE)) / 255.0f;
+    if (unisonSmoothSnap_) {
+        panSpreadSmooth_ = panSpreadTarget;
+        uniDetuneSmooth_ = uniDetuneTarget;
+        unisonSmoothSnap_ = false;
+    }
     const float voiceDriftBase = static_cast<float>(program_.get(P_VOICE_DRIFT)) / 255.0f;
     const float paramDriftBase = static_cast<float>(program_.get(P_PARAM_DRIFT)) / 255.0f;
     const float driftRateBase = static_cast<float>(program_.get(P_DRIFT_RATE)) / 255.0f;
@@ -2244,6 +2508,14 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
         modWheelSmooth_ += (modWheel_ - modWheelSmooth_) * smoothCoeff;
         aftertouchSmooth_ += (aftertouch_ - aftertouchSmooth_) * smoothCoeff;
         masterVolumeSmooth_ += (masterVolume_ - masterVolumeSmooth_) * smoothCoeff;
+        panSpreadSmooth_ += (panSpreadTarget - panSpreadSmooth_) * smoothCoeff;
+        uniDetuneSmooth_ += (uniDetuneTarget - uniDetuneSmooth_) * smoothCoeff;
+        const float panSpreadBase = panSpreadSmooth_;
+        const float uniDetuneBase = uniDetuneSmooth_;
+        analogTime_ += static_cast<double>(dt);
+        if (unison_.model) {
+            thermal_ = 0.25f * openam_unison::wander(static_cast<uint32_t>(MAX_VOICES), 0.15 * analogTime_);
+        }
 
         // Advance Global LFOs ONCE per chunk using previous chunk's global mod cache
         const float gLfo1 = advanceLfo(globalLfo1_, 0, dt,
@@ -2269,6 +2541,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
         }
 
         int activeCount = 0;
+        bool analogBus = false;
         float lastEnv1 = 0.0f, lastEnv2 = 0.0f, lastEnv3 = 0.0f;
         float chunkHpfMod = 0.0f;
         float chunkArpGateMod = 0.0f;
@@ -2365,13 +2638,15 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             checkAutoTrig(v.env2, 1);
             checkAutoTrig(v.env3, 2);
 
-            const bool analog = unison_.model && v.unisonCount >= 4 && !program_.get(P_OSC_KEY_RESET);
-            const float calibration = analog ? unison_.vintage : 1.0f;
-            const float dispersion = vintageDrift_ * calibration;
+            const bool analog = unison_.model && v.unisonCount >= 2 && !program_.get(P_OSC_KEY_RESET);
+            analogBus = analogBus || analog;
+            const auto card = static_cast<uint32_t>(vi);
+            const float analogVintage = analog ? unison_.vintage : 0.0f;
+            const float dispersion = analog ? 0.0f : vintageDrift_;
             const float pDriftAmt = std::clamp(paramDriftBase + mod.paramDrift, 0.0f, 1.0f) * v.driftParam;
-            const float env1 = advanceEnvelope(v.env1, 0, v.gate, dt, mod, pDriftAmt, v.dispEnvScale * calibration);
-            const float env2 = advanceEnvelope(v.env2, 1, v.gate, dt, mod, pDriftAmt, v.dispEnvScale * calibration);
-            const float env3 = advanceEnvelope(v.env3, 2, v.gate, dt, mod, pDriftAmt, v.dispEnvScale * calibration);
+            const float env1 = advanceEnvelope(v.env1, 0, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
+            const float env2 = advanceEnvelope(v.env2, 1, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
+            const float env3 = advanceEnvelope(v.env3, 2, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
 
             if (v.env1.stage == EnvState::Idle && !v.gate) {
                 v.active = false;
@@ -2454,11 +2729,27 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
 
             const float tuned1 = tunedMidiNote(v.currentNote1);
             const float tuned2 = tunedMidiNote(v.currentNote2);
+            float analogCal1St = 0.0f;
+            float analogCal2St = 0.0f;
+            if (analog && analogVintage > 0.0f) {
+                const float driftScale = 0.25f + 0.75f * vintageDrift_;
+                const float baseCents = 1.2f * openam_unison::trim(card, 0)
+                    + 0.24f * openam_unison::trim(card, 1) * (v.currentNote1 - 60.0f) / 12.0f
+                    + (0.7f * openam_unison::wander(card * 2u, analogTime_) + thermal_) * driftScale;
+                analogCal1St = analogVintage * baseCents * 0.01f;
+                const bool lockAnchorPair = (v.tuningSlot == 0)
+                    && (std::fabs(osc2RangeSt + osc2PitchBaseSt - osc1RangeSt) < 0.03f);
+                const float extra2Cents = lockAnchorPair
+                    ? 0.0f
+                    : (0.35f * openam_unison::trim(card, 10)
+                       + 0.30f * openam_unison::wander(card * 2u + 1u, analogTime_) * driftScale);
+                analogCal2St = analogVintage * (baseCents + extra2Cents) * 0.01f;
+            }
             const float note1 = tuned1 + transposeSt + osc1RangeSt + bendSt + uniDetuneSt + vDriftSt
-                              + v.dispOsc1St * dispersion
+                              + v.dispOsc1St * dispersion + analogCal1St
                               + osc1PmSt + mod.osc12Pitch + mod.osc1Pitch + mod.osc12Fine + mod.osc1Fine;
             const float note2 = tuned2 + transposeSt + osc2RangeSt + osc2PitchBaseSt + bendSt + uniDetuneSt + vDriftSt
-                              + v.dispOsc2St * dispersion
+                              + v.dispOsc2St * dispersion + analogCal2St
                               + (osc1PmOnly ? 0.0f : osc1PmSt) + osc2PmSt + mod.osc12Pitch + mod.osc2Pitch + mod.osc12Fine + mod.osc2Fine;
 
             const float freq1 = std::clamp(midiNoteToHz(note1), 8.0f, osSampleRate * 0.45f);
@@ -2479,20 +2770,26 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 }
             };
             const float pwmAmt = std::clamp(osc1PwmBase * evalWaveModSrc(osc1PwmSrc) + mod.pwmDep, 0.0f, 1.0f);
-            const float pulseWidth = std::clamp(0.50f + pwmAmt * 0.45f, 0.05f, 0.95f);
+            const float pwTrim = analog ? (0.005f * analogVintage * openam_unison::trim(card, 3)) : 0.0f;
+            const float pulseWidth = std::clamp(0.50f + pwmAmt * 0.45f + pwTrim, 0.05f, 0.95f);
 
             const float tmodAmt = std::clamp(osc2TmodBase * evalWaveModSrc(osc2TmodSrc) + mod.tmodDep, 0.0f, 1.0f);
-            const float notchWidth = tmodAmt * 0.30f;
+            const float tmodTrim = analog ? (0.005f * analogVintage * openam_unison::trim(card, 12)) : 0.0f;
+            const float notchWidth = std::clamp(tmodAmt * 0.30f + (tmodAmt > 0.001f ? tmodTrim : 0.0f), 0.0f, 0.30f);
 
             const float effOsc2Lvl = std::clamp(osc2LvlBase + mod.osc2Lvl, 0.0f, 1.0f);
             const float effNoiseLvl = std::clamp(noiseLvlBase + mod.noiseLvl, 0.0f, 1.0f);
 
+            float bodyFocusAmount = 0.0f;
             const bool filterBody = (analog && !oscSyncEn && unison_.body > 0.0f) || std::fabs(v.body.gain) > 1e-5f;
             if (filterBody) {
                 const float osc1Level = (osc1SawEn || osc1PulseEn) ? 0.65f : 0.0f;
                 const auto focus = openam_unison::Focus::forPair(note1, note2, osc1Level, effOsc2Lvl * 0.60f,
                                                                   analog && !oscSyncEn ? unison_.body : 0.0f);
-                v.body.tune(focus.useSecond ? inc2 : inc1, v.tuningSlot, v.unisonCount, focus.amount,
+                bodyFocusAmount = focus.amount;
+                const float mainCps = focus.useDual ? inc1 : (focus.useSecond ? inc2 : inc1);
+                const float secondCps = focus.useDual ? inc2 : 0.0f;
+                v.body.tune(mainCps, secondCps, v.tuningSlot, v.unisonCount, focus.amount,
                             v.smoothInit ? 125.0f * osInvSampleRate : 1.0f);
             }
 
@@ -2508,14 +2805,18 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float lfoOct = vcfLfoSrc * effVcfLfo * 4.0f;
             const float pbOct = voiceWheel * vcfPbFreq * 3.0f;
             const float mpeSlideOct = mpeMember ? ((mpeCh.slide - 0.5f) * 4.0f) : 0.0f;
-            const float modOct = mod.vcfFreq * 7.0f + pDriftAmt * 0.25f + v.dispVcfOct * dispersion + mpeSlideOct;
+            const float vcfCardTrimOct = analog ? (0.022f * analogVintage * openam_unison::trim(card, 2))
+                                                : (v.dispVcfOct * dispersion);
+            const float modOct = mod.vcfFreq * 7.0f + pDriftAmt * 0.25f + vcfCardTrimOct + mpeSlideOct;
 
             const float cutoffHz = std::clamp(20.0f * std::exp2(baseCutOct + kybdOct + envOct + lfoOct + pbOct + modOct),
                                               18.0f, osSampleRate * 0.44f);
             const float targetSmallG = std::tan(kPi * cutoffHz * osInvSampleRate);
             const float targetG = targetSmallG / (1.0f + targetSmallG);
 
-            const float effRes = std::clamp(vcfResBase + mod.vcfRes + v.dispVcfRes * dispersion, 0.0f, 1.0f);
+            const float vcfResTrim = analog ? (0.015f * analogVintage * openam_unison::trim(card, 4))
+                                            : (v.dispVcfRes * dispersion);
+            const float effRes = std::clamp(vcfResBase + mod.vcfRes + vcfResTrim, 0.0f, 1.0f);
             const float resCurve = effRes * effRes * 0.60f + effRes * 0.40f;
             const float k4 = resCurve * 5.0f;
 
@@ -2525,7 +2826,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float vcaEnvMult = (1.0f - effVcaEnvDep) * (v.gate ? 1.0f : env1) + effVcaEnvDep * env1;
             const float vcaModMult = std::clamp(1.0f + mod.vcaAll + (v.gate ? mod.vcaActive : 0.0f), 0.0f, 2.0f);
             const float uniNorm = 1.0f / std::sqrt(static_cast<float>(std::max(1, v.unisonCount)));
-            const float dispGain = 1.0f + (v.dispVcaGain - 1.0f) * dispersion;
+            const float dispGain = analog ? (1.0f + 0.046f * analogVintage * openam_unison::trim(card, 9))
+                                          : (1.0f + (v.dispVcaGain - 1.0f) * dispersion);
             const float voiceGain = vcaLvlGain * vcaVelScale * vcaEnvMult * vcaModMult * uniNorm * dispGain * 0.28f;
 
             // Stereo Pan Spread (combines patch P_VCA_PAN_SPREAD + mod.panSpread + RtSettings::voiceSpread)
@@ -2543,6 +2845,12 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float panAngle = (pan + 1.0f) * (0.25f * kPi);
             const float targetGainL = voiceGain * std::cos(panAngle);
             const float targetGainR = voiceGain * std::sin(panAngle);
+            const float loPan = filterBody
+                ? std::clamp(v.stackPan * effPanSpread * (1.0f - std::clamp(bodyFocusAmount, 0.0f, 1.0f)) + mod.vcaPan, -1.0f, 1.0f)
+                : pan;
+            const float loPanAngle = (loPan + 1.0f) * (0.25f * kPi);
+            const float targetLoGainL = filterBody ? (voiceGain * std::cos(loPanAngle)) : targetGainL;
+            const float targetLoGainR = filterBody ? (voiceGain * std::sin(loPanAngle)) : targetGainR;
 
             // Smoothly crossfade shared 4-pole / 2-pole OTA tap without resetting filter state
             const float targetPoleMix = vcf2Pole ? 1.0f : 0.0f;
@@ -2552,6 +2860,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 v.lastPoleMix = targetPoleMix;
                 v.lastGainL = targetGainL;
                 v.lastGainR = targetGainR;
+                v.lastLoGainL = targetLoGainL;
+                v.lastLoGainR = targetLoGainR;
                 v.smoothInit = true;
             }
             const float nextPoleMix = v.lastPoleMix + (targetPoleMix - v.lastPoleMix) * smoothCoeff;
@@ -2561,12 +2871,16 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float startPoleMix = v.lastPoleMix;
             const float startGainL = v.lastGainL;
             const float startGainR = v.lastGainR;
+            const float startLoGainL = v.lastLoGainL;
+            const float startLoGainR = v.lastLoGainR;
 
             v.lastVcfG = targetG;
             v.lastVcfSmallG = targetSmallG;
             v.lastPoleMix = nextPoleMix;
             v.lastGainL = targetGainL;
             v.lastGainR = targetGainR;
+            v.lastLoGainL = targetLoGainL;
+            v.lastLoGainR = targetLoGainR;
 
             telemetry_.voiceLevels[static_cast<size_t>(vi)] = std::clamp(env1 * vcaVelScale, 0.0f, 1.0f);
 
@@ -2589,6 +2903,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 const float poleMix = startPoleMix + (nextPoleMix - startPoleMix) * frac;
                 const float gL = startGainL + (targetGainL - startGainL) * frac;
                 const float gR = startGainR + (targetGainR - startGainR) * frac;
+                const float gLoL = startLoGainL + (targetLoGainL - startLoGainL) * frac;
+                const float gLoR = startLoGainR + (targetLoGainR - startLoGainR) * frac;
 
                 v.osc1Phase += inc1;
                 bool osc1Wrapped = false;
@@ -2709,10 +3025,16 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 if (v.stealFade < 1.0f) {
                     v.stealFade = std::min(1.0f, v.stealFade + osInvSampleRate * 650.0f);
                 }
-                const float colored = filterBody ? v.body.process(filtOut) : filtOut;
-                const float sample = kVcaHeadroom * fastTanh(colored * v.stealFade * kInvVcaHeadroom);
-                dstL[n] += sample * gL;
-                dstR[n] += sample * gR;
+                const float postVcf = kVcaHeadroom * fastTanh(filtOut * v.stealFade * kInvVcaHeadroom);
+                if (filterBody) {
+                    float lowWeighted = 0.0f;
+                    const float hi = v.body.processSplit(postVcf, lowWeighted);
+                    dstL[n] += hi * gL + lowWeighted * gLoL;
+                    dstR[n] += hi * gR + lowWeighted * gLoR;
+                } else {
+                    dstL[n] += postVcf * gL;
+                    dstR[n] += postVcf * gR;
+                }
             }
             v.vcf.s1 = flushDenormal(v.vcf.s1);
             v.vcf.s2 = flushDenormal(v.vcf.s2);
@@ -2803,6 +3125,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
         for (int n = 0; n < chunk; ++n) {
             float l = mainL[offset + n];
             float r = mainR[offset + n];
+            sumStage_.process(l, r, analogBus, static_cast<float>(sampleRate_));
 
             if (hpfActive) {
                 const float lpL = hpfStateL_ + hpfA * (l - hpfStateL_);

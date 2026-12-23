@@ -127,6 +127,21 @@ public:
     void setOctaveShiftFromUi(int octaves);
     int getOctaveShift() const noexcept;
 
+    // Front-panel OpenAM-01 style Unison controls
+    bool isUnisonActive() const noexcept;
+    bool isUnisonPoly() const noexcept;
+    int getUnisonVoices() const noexcept;
+    int getActiveUnisonVoiceCount() const noexcept;
+    int getAnalogUnisonModel() const noexcept;
+    void setUnisonActiveFromUi(bool active);
+    void setUnisonPolyFromUi(bool poly);
+    void setUnisonVoicesFromUi(int voices);
+    void beginUnisonVoicesGesture();
+    void setUnisonVoicesDuringGesture(int voices);
+    void endUnisonVoicesGesture();
+    void cycleAnalogUnisonModelFromUi();
+    static uint8_t polyModeForUnison(int voices, bool poly) noexcept;
+
     float getMacroValue(int macroIdx) const noexcept;
     void setMacroValueFromUi(int macroIdx, float norm01, bool duringGesture = false);
     void assignParamToMacro(const juce::String &paramId, int macroIdx);
@@ -244,12 +259,15 @@ public:
     static uint8_t categoryFromName(const juce::String &catStr);
     static const juce::String kMasterVolId;
     static const juce::String kOctaveShiftId;
+    static const juce::String kUnisonVoicesId;
+    static const juce::String kUnisonPolyId;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String &parameterID, float newValue) override;
     void timerCallback() override;
 
+    void syncUnisonCachesFromPolyMode(uint8_t polyMode) noexcept;
     void pushProgramToApvts(const dm12::Dm12Program &prog, bool notifyHost);
     void queueProgramToAudio(const dm12::Dm12Program &prog);
     void publishMacroRoutingSnapshot();
@@ -319,6 +337,8 @@ private:
     // Gesture tracking on message thread
     int activeGestureOffset_ = -1;
     bool activeMasterVolGesture_ = false;
+    bool activeUnisonVoicesGesture_ = false;
+    std::atomic<bool> updatingPolyFromUnisonUi_{false};
 
     mutable std::mutex stateMutex_;
     std::vector<Dm12Bank> banks_;
@@ -389,6 +409,11 @@ private:
     std::atomic<int> globalTranspose_{0};
     std::atomic<int> octaveShiftCache_{0};
     std::atomic<float> masterVolCache_{0.85f};
+    std::atomic<int> unisonVoicesCache_{4};
+    std::atomic<int> unisonVoicesOverride_{0};
+    std::atomic<int> unisonPolyCache_{1};
+    std::atomic<int> unisonModelCache_{1};
+    std::atomic<uint8_t> lastNonUniPolyMode_{dm12::POLY_36};
     double lastTapTimeSec_ = 0.0;
     bool autoAuditionActive_ = false;
     int autoAuditionNote_ = 60;

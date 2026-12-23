@@ -48,17 +48,24 @@ public:
     bool verifyLayoutInvariants(juce::String &reportOut) const;
 
     static juce::Rectangle<float> lcdBezelLogicalRect() noexcept { return {730.0f, 64.0f, 160.0f, 128.0f}; }
-    static juce::Rectangle<float> pitchWheelLogicalRect() noexcept { return {92.0f, 408.0f, 28.0f, 144.0f}; }
-    static juce::Rectangle<float> modWheelLogicalRect() noexcept { return {156.0f, 408.0f, 28.0f, 144.0f}; }
+    static juce::Rectangle<float> pitchWheelLogicalRect() noexcept { return {92.0f, 474.0f, 28.0f, 110.0f}; }
+    static juce::Rectangle<float> modWheelLogicalRect() noexcept { return {156.0f, 474.0f, 28.0f, 110.0f}; }
 
     // Compact Rack Mode performance strip logical coordinates (y = 288..326)
     static juce::Point<float> compactVolCenter() noexcept { return {76.0f, 307.0f}; }
     static juce::Point<float> compactPortaCenter() noexcept { return {154.0f, 307.0f}; }
     static constexpr float kCompactKnobRadius = 12.0f;
+    static constexpr float kCompactUniKnobRadius = 11.0f;
     static juce::Rectangle<float> compactOctDownRect() noexcept { return {204.0f, 298.0f, 38.0f, 18.0f}; }
     static juce::Rectangle<float> compactOctUpRect() noexcept { return {248.0f, 298.0f, 38.0f, 18.0f}; }
-    static juce::Rectangle<float> compactPitchRect() noexcept { return {312.0f, 295.0f, 224.0f, 24.0f}; }
-    static juce::Rectangle<float> compactModRect() noexcept { return {560.0f, 295.0f, 224.0f, 24.0f}; }
+    static juce::Rectangle<float> compactPitchRect() noexcept { return {312.0f, 295.0f, 198.0f, 24.0f}; }
+    static juce::Rectangle<float> compactModRect() noexcept { return {526.0f, 295.0f, 198.0f, 24.0f}; }
+    static juce::Rectangle<float> compactUniOnRect() noexcept { return {802.0f, 298.0f, 36.0f, 18.0f}; }
+    static juce::Rectangle<float> compactUniPolyRect() noexcept { return {844.0f, 298.0f, 42.0f, 18.0f}; }
+    static juce::Rectangle<float> compactUniAnalogRect() noexcept { return {892.0f, 298.0f, 52.0f, 18.0f}; }
+    static juce::Point<float> compactUniVoicesCenter() noexcept { return {972.0f, 307.0f}; }
+    static juce::Point<float> compactUniDetuneCenter() noexcept { return {1044.0f, 307.0f}; }
+    static juce::Point<float> compactUniSpreadCenter() noexcept { return {1116.0f, 307.0f}; }
 
 private:
     class PanelCanvas;
@@ -87,8 +94,16 @@ private:
         Vcf2Pole, VcfEdit, VcfInvert,
         VcaEdit, HpfBoost,
         EnvVca, EnvVcf, EnvMod, EnvCurves,
-        OctDown, OctUp
+        OctDown, OctUp,
+        UnisonOn, UnisonPoly, UnisonAnalog
     };
+
+    static bool isLowerDeckButton(BtnAction action) noexcept
+    {
+        return action == BtnAction::OctDown || action == BtnAction::OctUp
+            || action == BtnAction::UnisonOn || action == BtnAction::UnisonPoly
+            || action == BtnAction::UnisonAnalog;
+    }
 
     struct ButtonControl {
         BtnAction action;
@@ -100,7 +115,9 @@ private:
     };
 
     enum class DragTarget {
-        None, Fader, RotaryDial, VolKnob, PortaKnob, PitchWheel, ModWheel, Keybed, Lcd
+        None, Fader, RotaryDial, VolKnob, PortaKnob,
+        UniVoicesKnob, UniDetuneKnob, UniSpreadKnob,
+        PitchWheel, ModWheel, Keybed, Lcd
     };
 
     void timerCallback() override;
@@ -180,9 +197,13 @@ private:
     juce::Point<float> rotaryCenter_{944.0f, 138.0f};
     float rotaryRadius_ = 22.0f;
     float rotaryAngle_ = -0.8f;
-    juce::Point<float> volKnobCenter_{110.0f, 336.0f};
-    juce::Point<float> portaKnobCenter_{172.0f, 336.0f};
-    float perfKnobRadius_ = 21.0f;
+    juce::Point<float> volKnobCenter_{109.0f, 316.0f};
+    juce::Point<float> portaKnobCenter_{169.0f, 316.0f};
+    float perfKnobRadius_ = 16.5f;
+    juce::Point<float> uniVoicesCenter_{76.0f, 424.0f};
+    juce::Point<float> uniDetuneCenter_{137.0f, 424.0f};
+    juce::Point<float> uniSpreadCenter_{198.0f, 424.0f};
+    float uniKnobRadius_ = 12.5f;
 
     // Interactive state
     DragTarget dragTarget_ = DragTarget::None;
@@ -193,6 +214,9 @@ private:
     bool hoveredRotary_ = false;
     bool hoveredVol_ = false;
     bool hoveredPorta_ = false;
+    bool hoveredUniVoices_ = false;
+    bool hoveredUniDetune_ = false;
+    bool hoveredUniSpread_ = false;
     bool hoveredPitch_ = false;
     bool hoveredMod_ = false;
     int hoveredKeyMidi_ = -1;
