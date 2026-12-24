@@ -2129,6 +2129,7 @@ void testRenderRealSyxBank(const std::string &path)
         p.set(P_ENV1_S, 255);
         p.set(P_VCF_ENV_DEPTH, 0);
         p.set(P_VCF_LFO_DEPTH, 0);
+        p.set(P_OSC1_PWM_DEPTH, 0);
         p.set(P_VCF_FREQ, 225);
         const bool osc1On = p.get(P_OSC1_SAW_EN) != 0 || p.get(P_OSC1_PULSE_EN) != 0;
         const int rangeByte = osc1On ? p.get(P_OSC1_RANGE) : p.get(P_OSC2_RANGE);
