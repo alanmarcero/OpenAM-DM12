@@ -2841,7 +2841,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     cur = v.targetNote;
                     return;
                 }
-                const float timeSec = envTimeSec(effPorta, 0.008f, 4.5f) * balScale;
+                const float timeSec = envTimeSec(effPorta, 0.008f, 10.0f) * balScale;
                 if (portaMode == 2 || portaMode == 3) {
                     const float step = (12.0f / timeSec) * dt;
                     if (cur < v.targetNote) cur = std::min(v.targetNote, cur + step);

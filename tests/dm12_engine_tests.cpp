@@ -1631,6 +1631,10 @@ void testParityAndAnalogRefinements()
         const double fixedVsExp = semis(glideHz(false, 128, 255, 6, 60, 1.0), glideHz(false, 128, 255, 4, 62, 1.0));
         check(std::abs(fixedVsExp) < 0.05,
               "Fixed +2 portamento must slide exponentially (" + std::to_string(fixedVsExp) + " st from the Exponential glide)");
+
+        // Manual p.77: PORTA TIME 255 glides for 10 s, so a C3 to C4 glide is at F#3 after 5 s.
+        const double halfway = semis(glideHz(false, 128, 255, 0, 48, 5.0), osc1C4);
+        check(std::abs(halfway + 6.0) < 0.3, "PORTA TIME 255 must glide for 10 s (" + std::to_string(halfway) + " st after 5 s)");
     }
 
     // Manual p.64: OSC 1 PWM reaches 99%, so the short part of the pulse is 1% of the period.
