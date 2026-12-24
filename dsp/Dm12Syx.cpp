@@ -187,6 +187,36 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
     return parseSingleSyxMessageNoAlloc(data, len, outProgram, isEditBufferOut);
 }
 
+namespace {
+constexpr std::array<int, 2> kBendOffsets{P_PBEND_UP, P_PBEND_DOWN};
+} // namespace
+
+void decodeHardwareFields(Dm12Program &prog) noexcept
+{
+    prog.bendOffsetForm = 0;
+    for (size_t i = 0; i < kBendOffsets.size(); ++i) {
+        auto &b = prog.raw[static_cast<size_t>(kBendOffsets[i])];
+        if (b >= 208) {
+            b = static_cast<uint8_t>(b - 232);
+            prog.bendOffsetForm |= static_cast<uint8_t>(1u << i);
+        }
+    }
+}
+
+Dm12Program encodeHardwareFields(Dm12Program prog) noexcept
+{
+    for (size_t i = 0; i < kBendOffsets.size(); ++i) {
+        auto &b = prog.raw[static_cast<size_t>(kBendOffsets[i])];
+        const int v = static_cast<int8_t>(b);
+        const bool offsetForm = ((prog.bendOffsetForm >> i) & 1u) != 0;
+        // Negative values need the offset form; +24 only fits the plain form.
+        if (v >= -24 && v <= 24 && (v < 0 || (offsetForm && v < 24))) {
+            b = static_cast<uint8_t>(v + 232);
+        }
+    }
+    return prog;
+}
+
 std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len)
 {
     std::vector<Dm12Program> programs;
@@ -207,6 +237,7 @@ std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len)
         if (end < len && data[end] == SYX_END) {
             Dm12Program prog;
             if (parseSingleSyxMessageNoAlloc(data + i, end - i + 1, prog)) {
+                decodeHardwareFields(prog);
                 programs.push_back(prog);
             }
             i = end + 1;
@@ -286,7 +317,7 @@ std::vector<uint8_t> serializeSyxBank(const std::vector<Dm12Program> &programs)
     std::vector<uint8_t> out;
     out.reserve(programs.size() * 291);
     for (const auto &p : programs) {
-        const auto msg = serializeProgramDump(p);
+        const auto msg = serializeProgramDump(encodeHardwareFields(p));
         out.insert(out.end(), msg.begin(), msg.end());
     }
     return out;

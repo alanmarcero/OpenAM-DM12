@@ -1257,6 +1257,7 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
             // Zero-allocation live DeepMind 12 SysEx Single Program / Edit Buffer receive!
             dm12::Dm12Program rxProg;
             if (dm12::parseSingleSyxMessageNoAlloc(msg.getRawData(), static_cast<size_t>(msg.getRawDataSize()), rxProg)) {
+                dm12::decodeHardwareFields(rxProg);
                 audioBaseRaw_ = rxProg.raw;
                 for (int i = 0; i < dm12::RAW_PROGRAM_SIZE; ++i) {
                     rawCache_[static_cast<size_t>(i)].store(rxProg.raw[static_cast<size_t>(i)], std::memory_order_relaxed);
@@ -2856,7 +2857,7 @@ bool OpenAmDm12Processor::deleteUserBank(const juce::String &bankId, juce::Strin
 bool OpenAmDm12Processor::exportCurrentProgramSyx(const juce::File &destFile, juce::String &statusMsg) const
 {
     const auto prog = getCurrentProgramCopy();
-    const auto bytes = dm12::serializeProgramDump(prog);
+    const auto bytes = dm12::serializeProgramDump(dm12::encodeHardwareFields(prog));
     if (!writeFileAtomicLocked(destFile, bytes.data(), bytes.size())) {
         statusMsg = "Failed to write " + destFile.getFileName();
         return false;

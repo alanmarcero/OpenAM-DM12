@@ -340,6 +340,7 @@ struct Dm12Program {
     uint8_t bank = 0;                       // 0..7
     uint8_t programNumber = 0;              // 0..127
     uint8_t deviceId = 0;                   // 0..15 or 127
+    uint8_t bendOffsetForm = 0;             // SysEx form of PBEND UP (bit 0) and DOWN (bit 1): 1 = semitones + 232
 
     uint8_t get(int offset) const noexcept;
     void set(int offset, uint8_t value) noexcept;

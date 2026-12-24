@@ -2449,6 +2449,49 @@ void testSmoothReleaseTailsScopeAndQuietPresets()
 
 } // namespace
 
+// Current-firmware programs store each bend range as semitones + 232 (234 = +2 st).
+void testHardwareBendBytes(const std::string &path)
+{
+    if (path.find("Retro_Electro") == std::string::npos) {
+        return;
+    }
+    std::ifstream ifs(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const auto bank = parseSyxBank(bytes.data(), bytes.size());
+    check(!bank.empty(), path + ": bank must parse");
+    if (bank.empty()) {
+        return;
+    }
+    const auto &src = bank.front();
+    Dm12Engine e;
+    e.prepare(48000.0, 256);
+    e.setVintageDrift(0.0f);
+    auto p = Dm12Program::initProgram();
+    p.set(P_POLY_MODE, POLY_MONO);
+    p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC2_LEVEL, 0);
+    p.set(P_VCF_FREQ, 160);
+    p.set(P_VCF_ENV_DEPTH, 0);
+    p.set(P_VOICE_DRIFT, 0);
+    p.set(P_ENV1_A, 0);
+    p.set(P_ENV1_S, 255);
+    p.set(P_PBEND_UP, src.get(P_PBEND_UP));
+    p.set(P_PBEND_DOWN, src.get(P_PBEND_DOWN));
+    e.loadProgram(p);
+    e.noteOn(48, 1.0f);
+    std::vector<float> b0, b1;
+    (void)renderSamples(e, 4800);
+    (void)renderSamples(e, 9600, &b0);
+    e.setPitchWheel(1.0f);
+    (void)renderSamples(e, 9600);
+    (void)renderSamples(e, 9600, &b1);
+    const double shiftSt = 12.0 * std::log2(zeroCrossHz(b1, 48000.0) / zeroCrossHz(b0, 48000.0));
+    check(src.pitchBendUp() == 2 && src.pitchBendDown() == 2 && std::abs(shiftSt - 2.0) < 0.05,
+          "'" + src.name() + "' stores bend bytes 234/234 (+2 st on the hardware) and must bend +2 st at wheel +1 (got "
+              + std::to_string(src.pitchBendUp()) + "/" + std::to_string(src.pitchBendDown()) + ", "
+              + std::to_string(shiftSt) + " st)");
+}
+
 int main(int argc, char **argv)
 {
     std::cout << "[dm12_engine_tests] Running 36-voice DSP engine verification...\n";
@@ -2466,6 +2509,7 @@ int main(int argc, char **argv)
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);
+        testHardwareBendBytes(argv[i]);
     }
 
     if (gFailures == 0) {
