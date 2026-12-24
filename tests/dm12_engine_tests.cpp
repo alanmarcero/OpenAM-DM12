@@ -862,16 +862,56 @@ void testPhase1BugFixesAndPhase2Features()
         eng.setOversamplingFactor(1);
         check(eng.oversamplerLatencySamples() == 0, "1x OS latency must be 0");
         eng.setOversamplingFactor(2);
-        check(eng.oversamplerLatencySamples() == 4, "2x OS latency must be 4");
+        check(eng.oversamplerLatencySamples() == 3, "2x OS latency must be 3");
         eng.noteOn(60, 0.85f);
         const auto st2x = renderSamples(eng, 4096);
         check(st2x.allFinite && st2x.rmsL > 0.02, "2x oversampling must render finite audible audio");
 
         eng.setOversamplingFactor(4);
-        check(eng.oversamplerLatencySamples() == 6, "4x OS latency must be 6");
+        check(eng.oversamplerLatencySamples() == 5, "4x OS latency must be 5");
         const auto st4x = renderSamples(eng, 4096);
         check(st4x.allFinite && st4x.rmsL > 0.02, "4x oversampling must render finite audible audio");
         eng.setOversamplingFactor(1);
+
+        // The reported oversampling latency must be the measured delay against 1x, to the nearest sample.
+        {
+            auto renderOs = [](int os, int &reported) {
+                Dm12Engine osEng;
+                osEng.prepare(48000.0, 256);
+                osEng.setOversamplingFactor(os);
+                osEng.setVintageDrift(0.0f);
+                auto osProg = Dm12Program::initProgram();
+                osProg.set(P_POLY_MODE, POLY_MONO);
+                osProg.set(P_OSC1_SAW_EN, 1);
+                osProg.set(P_OSC2_LEVEL, 0);
+                osProg.set(P_OSC_KEY_RESET, 1);
+                osProg.set(P_VCF_FREQ, 120);
+                osProg.set(P_VCF_ENV_DEPTH, 0);
+                osProg.set(P_VOICE_DRIFT, 0);
+                osProg.set(P_ENV1_A, 0);
+                osProg.set(P_ENV1_S, 255);
+                osEng.loadProgram(osProg);
+                osEng.noteOn(36, 1.0f);
+                std::vector<float> out;
+                (void)renderSamples(osEng, 9600, &out);
+                reported = osEng.oversamplerLatencySamples();
+                return out;
+            };
+            int reported = 0;
+            const auto ref = renderOs(1, reported);
+            for (int os : {2, 4}) {
+                const auto out = renderOs(os, reported);
+                std::array<double, 13> corr{};
+                for (size_t lag = 0; lag < corr.size(); ++lag) {
+                    for (size_t i = 2400; i < 9000; ++i) corr[lag] += static_cast<double>(ref[i]) * out[i + lag];
+                }
+                const auto best = static_cast<size_t>(std::clamp<long>(std::max_element(corr.begin(), corr.end()) - corr.begin(), 1, 11));
+                const double den = corr[best - 1] - 2.0 * corr[best] + corr[best + 1];
+                const double measured = static_cast<double>(best) + 0.5 * (corr[best - 1] - corr[best + 1]) / den;
+                check(std::abs(reported - measured) <= 0.5,
+                      std::to_string(os) + "x OS reports " + std::to_string(reported) + " samples of latency but delays by " + std::to_string(measured));
+            }
+        }
 
         // MPE per-channel pitch bend
         eng.reset();
