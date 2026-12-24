@@ -225,6 +225,25 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     proc.processBlock(audio, midi);
     check(std::abs(proc.getTelemetrySnapshot().pitchWheel) < 0.05f,
           "Teardown must keep pitch wheel centered safely");
+
+    // The A>B label must fit its toolbar button in Verdana, the Windows default font.
+    {
+        suite::SuiteToolbar bar(suite::SuiteToolbar::Callbacks{});
+        bar.setSize(1600, suite::SuiteToolbar::kBarHeight);
+        juce::TextButton *abCopy = nullptr;
+        for (auto *child : bar.getChildren()) {
+            if (auto *b = dynamic_cast<juce::TextButton *>(child); b != nullptr && b->getTitle() == "Copy A/B") abCopy = b;
+        }
+        check(abCopy != nullptr, "Toolbar has a Copy A/B button");
+        if (abCopy != nullptr) {
+            // Same font, indents and 0.7 minimum squash as LookAndFeel_V2::drawButtonText.
+            const float fontH = std::min(16.0f, static_cast<float>(abCopy->getHeight()) * 0.6f);
+            const int indent = std::min(juce::roundToInt(fontH * 0.6f), 2 + std::min(abCopy->getWidth(), abCopy->getHeight()) / 4);
+            const float need = juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions("Verdana", fontH, juce::Font::plain)), "A>B") * 0.7f;
+            const int room = abCopy->getWidth() - 2 * indent;
+            check(need <= static_cast<float>(room), "Toolbar A>B label needs " + juce::String(need, 1) + " px, button has " + juce::String(room) + " px");
+        }
+    }
 }
 
 void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
