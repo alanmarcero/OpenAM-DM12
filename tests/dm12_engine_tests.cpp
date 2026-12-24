@@ -1113,6 +1113,20 @@ double goertzelMag(const std::vector<float> &sig, double freqHz, double sr)
     return std::sqrt(std::max(0.0, s1 * s1 + s2 * s2 - c * s1 * s2));
 }
 
+// Mean frequency from the rising zero crossings, with linear interpolation between samples.
+double zeroCrossHz(const std::vector<float> &sig, double sr)
+{
+    double first = 0.0, last = 0.0;
+    int count = 0;
+    for (size_t i = 1; i < sig.size(); ++i) {
+        if (sig[i - 1] < 0.0f && sig[i] >= 0.0f) {
+            last = static_cast<double>(i - 1) + sig[i - 1] / (sig[i - 1] - sig[i]);
+            if (count++ == 0) first = last;
+        }
+    }
+    return count > 1 ? (count - 1) * sr / (last - first) : 0.0;
+}
+
 void testParityAndAnalogRefinements()
 {
     // 1. Arp held-note count > 32 must not overflow rebuildArpSequence() or truncate in rebuildArpHeldFromPhysicalKeys()
@@ -1537,6 +1551,37 @@ void testParityAndAnalogRefinements()
         const float sUp = measureSustain(216);
         check(sDown < 0.45f && std::abs(sFlat - 0.502f) < 0.02f && sUp > 0.55f,
               "Sustain curve must slope down/flat/up (" + std::to_string(sDown) + "/" + std::to_string(sFlat) + "/" + std::to_string(sUp) + ")");
+    }
+
+    // Manual p.63: OSC 1 PITCH MOD gives 2.2 semitones at 40% travel and 36 semitones at full travel.
+    {
+        auto pitchModHz = [](int depthRaw) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            eng.setVintageDrift(0.0f);
+            auto p = Dm12Program::initProgram();
+            p.set(P_POLY_MODE, POLY_MONO);
+            p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 160);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_OSC1_PMOD_SEL, 2);
+            p.set(P_OSC1_PMOD_DEPTH, static_cast<uint8_t>(depthRaw));
+            eng.loadProgram(p);
+            eng.noteOn(48, 1.0f);
+            (void)renderSamples(eng, 9600);
+            std::vector<float> buf;
+            (void)renderSamples(eng, 4800, &buf);
+            return zeroCrossHz(buf, 48000.0);
+        };
+        const double base = pitchModHz(0);
+        const double st40 = 12.0 * std::log2(pitchModHz(102) / base);
+        const double st100 = 12.0 * std::log2(pitchModHz(255) / base);
+        check(std::abs(st40 - 2.2) < 0.1 && std::abs(st100 - 36.0) < 0.1,
+              "PITCH MOD must give 2.2 st at raw 102 and 36 st at raw 255 (got " + std::to_string(st40) + " / " + std::to_string(st100) + ")");
     }
 }
 
