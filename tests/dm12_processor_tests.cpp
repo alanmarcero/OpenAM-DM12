@@ -392,6 +392,30 @@ void testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(const juce::File &tmpDir)
         }
         check(finite, "Safety Limiter mode " + juce::String(limMode) + " must produce strictly finite samples");
     }
+
+    // SoftClip passes a -6 dBFS sine unchanged and holds a +6 dBFS sine under the ceiling.
+    {
+        suite::SafetyLimiter lim;
+        lim.setMode(suite::SafetyLimiter::Mode::SoftClip);
+        lim.setMasterVolumeDb(0.0f);
+        lim.setCeilingDb(-0.3f);
+        lim.prepare(48000.0);
+        float quietErr = 0.0f, loudPeak = 0.0f;
+        for (float amp : {0.5f, 2.0f}) {
+            std::vector<float> l(4800), r(4800);
+            for (size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = amp * std::sin(juce::MathConstants<float>::twoPi * 1000.0f * static_cast<float>(i) / 48000.0f);
+            const std::vector<float> in = l;
+            lim.process(l.data(), r.data(), static_cast<int>(l.size()));
+            for (size_t i = 0; i < l.size(); ++i) {
+                quietErr = amp < 1.0f ? std::max(quietErr, std::abs(l[i] - in[i])) : quietErr;
+                loudPeak = amp > 1.0f ? std::max(loudPeak, std::abs(l[i])) : loudPeak;
+            }
+        }
+        check(quietErr == 0.0f && loudPeak <= std::pow(10.0f, -0.3f / 20.0f),
+              "SoftClip must leave a -6 dBFS sine unchanged (max error " + juce::String(quietErr, 6)
+                  + ") and hold +6 dBFS at the ceiling (peak " + juce::String(loudPeak, 4) + ")");
+    }
 }
 
 void testLastSessionState(const juce::File &tmpDir)
