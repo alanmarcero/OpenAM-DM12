@@ -345,6 +345,7 @@ private:
         float pinkB0 = 0.0f;
         float pinkB1 = 0.0f;
         float pinkB2 = 0.0f;
+        float pinkLow = 0.0f;
 
         LfoState lfo1;
         LfoState lfo2;
@@ -537,8 +538,9 @@ private:
     std::array<ArpPattern, NUM_ARP_PATTERNS> userArpPatterns_{};
 
     // Noise generator sample-rate-invariant pink-filter coefficients (at osSampleRate)
-    float pinkA0_ = 0.9970f, pinkA1_ = 0.9850f, pinkA2_ = 0.9500f;
-    float pinkG0_ = 0.0299f, pinkG1_ = 0.0324f, pinkG2_ = 0.0480f;
+    float pinkA0_ = 0.99765f, pinkA1_ = 0.96300f, pinkA2_ = 0.57000f;
+    float pinkG0_ = 0.0990460f, pinkG1_ = 0.2965164f, pinkG2_ = 1.0526913f;
+    float pinkLowA_ = 0.99573f;
     float noiseSrScale_ = 1.0f;
 
     // Global HPF + Bass Boost + DC Blocker

@@ -956,7 +956,7 @@ void testDspRegressions()
 
     // 3. Noise RMS must stay within 1.5 dB across 1x/2x/4x OS at 44.1 kHz
     {
-        auto noiseRms = [](int os) {
+        auto noiseRms = [](int os, std::vector<float> *capture = nullptr) {
             Dm12Engine eng;
             eng.prepare(44100.0, 256);
             eng.setOversamplingFactor(os);
@@ -973,13 +973,43 @@ void testDspRegressions()
             eng.loadProgram(p);
             eng.noteOn(60, 1.0f);
             (void)renderSamples(eng, 4410);
-            return renderSamples(eng, 22050).rmsL;
+            return renderSamples(eng, 88200, capture).rmsL;
         };
         const double r1 = noiseRms(1), r2 = noiseRms(2), r4 = noiseRms(4);
         const double d2 = std::abs(20.0 * std::log10(r2 / std::max(r1, 1e-12)));
         const double d4 = std::abs(20.0 * std::log10(r4 / std::max(r1, 1e-12)));
         check(d2 < 1.5 && d4 < 1.5,
               "Noise OS drift too high: 1x=" + std::to_string(r1) + " 2x=" + std::to_string(r2) + " 4x=" + std::to_string(r4));
+
+        // Manual 8.3: the noise is pink, so one-octave bands from 125 Hz to 8 kHz hold equal energy.
+        {
+            std::vector<float> out;
+            (void)noiseRms(1, &out);
+            auto bandDb = [&out](double fc) {
+                const double w0 = 2.0 * 3.14159265358979323846 * fc / 44100.0;
+                const double alpha = std::sin(w0) * std::sinh(0.5 * std::log(2.0) * w0 / std::sin(w0));
+                const double b0 = alpha / (1.0 + alpha), a1 = -2.0 * std::cos(w0) / (1.0 + alpha), a2 = (1.0 - alpha) / (1.0 + alpha);
+                double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0, energy = 0.0;
+                for (const float x : out) {
+                    const double y = b0 * (x - x2) - a1 * y1 - a2 * y2;
+                    x2 = x1;
+                    x1 = x;
+                    y2 = y1;
+                    y1 = y;
+                    energy += y * y;
+                }
+                return 10.0 * std::log10(energy);
+            };
+            const double ref = bandDb(1000.0);
+            std::string bands;
+            double worst = 0.0;
+            for (const double fc : {125.0, 250.0, 500.0, 2000.0, 4000.0, 8000.0}) {
+                const double rel = bandDb(fc) - ref;
+                worst = std::max(worst, std::abs(rel));
+                bands += " " + std::to_string(rel);
+            }
+            check(worst < 1.5, "Noise must be pink (octave bands re 1 kHz:" + bands + " dB)");
+        }
     }
 
     // 4. Held-key stack must handle >32 simultaneous keys (up to 128) cleanly
