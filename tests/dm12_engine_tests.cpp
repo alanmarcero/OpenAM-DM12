@@ -584,6 +584,41 @@ void testVariableCurveEnvelopesAndLfos()
         const auto st = renderSamples(eng, 4800);
         check(st.allFinite && st.rmsL > 0.01, "LFO shape " + std::to_string(shape) + " must render cleanly");
     }
+
+    // DM12-c2: decay 255 at curve 0 falls at 0.95 (1 + u) / 7.2 s, so it reaches its end test (u = 5e-4) in 52.4 s.
+    // Release 72 then takes 0.4 s.
+    auto startSlowDecay = [&](int trigMode, int trigSrc) {
+        eng.reset();
+        eng.setVintageDrift(0.0f);
+        p = Dm12Program::initProgram();
+        p.set(P_ENV_TRIG_MODE, static_cast<uint8_t>(trigMode));
+        p.set(P_ENV1_TRIG, static_cast<uint8_t>(trigSrc));
+        p.set(P_ENV1_D, 255);
+        p.set(P_ENV1_D_CURVE, 0);
+        p.set(P_ENV1_S, 192);
+        p.set(P_PARAM_DRIFT, 0);
+        eng.loadProgram(p);
+        eng.noteOn(60, 1.0f);
+    };
+    startSlowDecay(3, 0);
+    eng.noteOff(60);
+    int sec = 0;
+    do {
+        (void)renderSamples(eng, 48000);
+    } while (++sec < 60 && eng.activeVoiceCount() > 0);
+    check(eng.activeVoiceCount() == 0 && sec <= 53, "One-Shot decay 255 at curve 0 must end within 53 s ("
+          + std::to_string(eng.activeVoiceCount()) + " voices after " + std::to_string(sec) + " s)");
+
+    startSlowDecay(1, 3);
+    (void)renderSamples(eng, 4800);
+    int restarts = 0;
+    for (int i = 0; i < 1100; ++i) {
+        const float before = eng.telemetry().env1Level;
+        (void)renderSamples(eng, 4800);
+        restarts += eng.telemetry().env1Level > before + 0.1f ? 1 : 0;
+    }
+    check(restarts >= 2, "A Loop envelope at decay 255 and curve 0 must restart every 53 s ("
+          + std::to_string(restarts) + " restarts in 110 s)");
 }
 
 void testModMatrixMetaModSeqAndArp()
@@ -1626,9 +1661,9 @@ void testParityAndAnalogRefinements()
 
     // Portamento: the pitch of one oscillator in a 50 ms window that starts atSec after a glide to C4 begins.
     {
-        auto glideHz = [](bool osc2, int balance, int time, int mode, int fromNote, double atSec) {
+        auto glideHz = [](bool osc2, int balance, int time, int mode, int fromNote, double atSec, double sr = 48000.0) {
             Dm12Engine eng;
-            eng.prepare(48000.0, 256);
+            eng.prepare(sr, 256);
             eng.setVintageDrift(0.0f);
             auto p = Dm12Program::initProgram();
             p.set(P_POLY_MODE, POLY_MONO);
@@ -1650,10 +1685,10 @@ void testParityAndAnalogRefinements()
             eng.noteOff(fromNote);
             (void)renderSamples(eng, 480);
             eng.noteOn(60, 1.0f);
-            (void)renderSamples(eng, static_cast<int>(atSec * 48000.0));
+            (void)renderSamples(eng, static_cast<int>(atSec * sr));
             std::vector<float> buf;
-            (void)renderSamples(eng, 2400, &buf);
-            return zeroCrossHz(buf, 48000.0);
+            (void)renderSamples(eng, static_cast<int>(0.05 * sr), &buf);
+            return zeroCrossHz(buf, sr);
         };
         auto semis = [](double hz, double refHz) { return 12.0 * std::log2(hz / refHz); };
         const double osc1C4 = glideHz(false, 128, 0, 0, 48, 0.05);
@@ -1675,6 +1710,13 @@ void testParityAndAnalogRefinements()
         // Manual p.77: PORTA TIME 255 glides for 10 s, so a C3 to C4 glide is at F#3 after 5 s.
         const double halfway = semis(glideHz(false, 128, 255, 0, 48, 5.0), osc1C4);
         check(std::abs(halfway + 6.0) < 0.3, "PORTA TIME 255 must glide for 10 s (" + std::to_string(halfway) + " st after 5 s)");
+
+        // DM12-c2: the Exponential glide at PORTA TIME 255 has tau 3.5 s, so 30 s after C3 it is 0.23 cents under C4.
+        for (const double sr : {48000.0, 192000.0}) {
+            const double cents = 100.0 * semis(glideHz(false, 128, 255, 4, 48, 30.0, sr), glideHz(false, 128, 0, 0, 48, 0.05, sr));
+            check(std::abs(cents) < 1.0, "The Exponential glide at PORTA TIME 255 must reach C4 within 1 cent at "
+                  + std::to_string(static_cast<int>(sr)) + " Hz (" + std::to_string(cents) + " cents after 30 s)");
+        }
     }
 
     // Manual p.64: OSC 1 PWM reaches 99%, so the short part of the pulse is 1% of the period.

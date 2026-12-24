@@ -201,8 +201,9 @@ private:
         enum Stage : uint8_t { Idle = 0, Attack, Decay, Sustain, Release };
         Stage stage = Idle;
         float stagePhase = 0.0f;
-        float startLevel = 0.0f;
-        float level = 0.0f;
+        // Double: in float, a step under half a float step rounds to zero, and the longest times stall.
+        double startLevel = 0.0;
+        double level = 0.0;
         float sustainElapsed = 0.0f;
     };
 
@@ -300,8 +301,9 @@ private:
 
         float osc1Phase = 0.0f;
         float osc2Phase = 0.0f;
-        float currentNote1 = 60.0f;
-        float currentNote2 = 60.0f;
+        // Double, like EnvState::level: in float, the longest exponential glide stops short of the note.
+        double currentNote1 = 60.0;
+        double currentNote2 = 60.0;
         float targetNote = 60.0f;
         float portaStartNote = 60.0f;
 
