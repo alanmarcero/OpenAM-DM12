@@ -1,0 +1,22 @@
+# OpenAM-DM12 changes
+
+## 1.1.4
+- Turning MPE off, or flipping the sustain pedal polarity, while notes are held no longer leaves them sounding.
+- In Lookahead limiter mode, Aux 1 and Aux 2 are delayed with Main, so split outputs stay in time.
+- The noise source is pink with a 30 Hz low-frequency roll-off, as the manual describes.
+- The SoftClip limiter passes audio below 0.70 of its ceiling unchanged.
+- The LIM button stays lit only while the limiter is on.
+- Scala files whose description line is empty load.
+- Standalone crash recovery checks the settings file the app writes.
+- OSC PITCH MOD reaches 36 semitones on the manual's two-segment curve (it stopped at 12 semitones on a straight line).
+- PORTA TIME 255 glides for 10 s, as the manual gives (it stopped at 4.5 s).
+- PORTA-OSC-BAL makes one oscillator jump at once and leaves the other's glide time as set.
+- The Fixed +/-2, 5, 12 and 24 portamento modes slide on an exponential curve.
+- OSC 1 PWM reaches 99% duty (it stopped at 95%).
+- The lit LFO shape LED glows with its LFO.
+- The mod matrix depth bar stays left of the depth number.
+- A second Drag WAV or Drag MIDI of the same program replaces the earlier file instead of adding to it.
+- The plugin reports the oversampler delay to the nearest sample (3 at 2x, 5 at 4x).
+- The plugin reports a 48 s tail, which covers the longest release, so offline bounces keep the whole release.
+- The Copy A/B button is wide enough for its "A>B" label in the Windows font.
+- Bank files and imports read pitch-bend bytes 208 to 255 as the hardware does (semitones + 232), and read SEQ LENGTH as the hardware's steps minus 2. Bank files saved by earlier releases now play one more sequencer step, and their negative bends (bytes 232 to 255) now read as +0 to +23 semitones. Sessions and saved plugin state play as before. A 1-step sequence exports as 2 steps, the hardware minimum.
