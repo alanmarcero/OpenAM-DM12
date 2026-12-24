@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
 #include "PluginProcessor.h"
+#include "suite/SuiteToolbar.h"
 
 #include <algorithm>
 #include <cmath>
@@ -495,6 +496,22 @@ void testScalaEmptyDescription()
               + ", octave ratio " + juce::String(table.noteToHz(72) / table.noteToHz(60), 9) + ")");
 }
 
+void testToolbarLimiterHighlight()
+{
+    suite::SuiteToolbar toolbar(suite::SuiteToolbar::Callbacks{});
+    juce::Button *lim = nullptr;
+    for (auto *child : toolbar.getChildren()) {
+        if (child->getTitle() == "Safety Limiter") lim = dynamic_cast<juce::Button *>(child);
+    }
+    auto isLit = [lim] { return lim->findColour(juce::TextButton::buttonColourId) != suite::ToolbarTheme{}.surface; };
+    toolbar.setMasterState(0.0f, 0, false);
+    const bool litWhenOff = isLit();
+    lim->onClick();
+    const bool litWhenSoft = isLit();
+    check(!litWhenOff && litWhenSoft, "The LIM button must be unlit at LIM:- and lit at SOFT (off lit "
+                                          + juce::String(litWhenOff ? 1 : 0) + ", soft lit " + juce::String(litWhenSoft ? 1 : 0) + ")");
+}
+
 } // namespace
 
 // Stuck notes: MIDI goes through processBlock at varied sample offsets and block sizes, as from a host.
@@ -811,6 +828,7 @@ int main()
     testAbUndoLockRandomizeMutateAndSections(tmpDir);
     testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(tmpDir);
     testScalaEmptyDescription();
+    testToolbarLimiterHighlight();
     testLastSessionState(tmpDir);
     testStuckNotes(tmpDir);
     testUnisonAndBankStepping(tmpDir);
