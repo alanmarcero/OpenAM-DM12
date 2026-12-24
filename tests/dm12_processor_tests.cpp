@@ -831,6 +831,46 @@ void testTailLength(const juce::File &tmpDir)
                             + juce::String(held, 3) + ", end peak " + juce::String(end, 6) + ")");
 }
 
+// Drag WAV and Drag MIDI reuse one file per program name. A second export must replace the first, not append to it.
+void testDragExportsReplaceFiles()
+{
+    juce::AudioBuffer<float> first(2, 4800), second(2, 2400);
+    for (int ch = 0; ch < 2; ++ch) {
+        juce::FloatVectorOperations::fill(first.getWritePointer(ch), 0.25f, 4800);
+        juce::FloatVectorOperations::fill(second.getWritePointer(ch), -0.5f, 2400);
+    }
+    suite::WavDragButton::writeTempWav("dm12_replace_test", first, 48000.0);
+    const auto wavFile = suite::WavDragButton::writeTempWav("dm12_replace_test", second, 48000.0);
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(new juce::FileInputStream(wavFile), true));
+    juce::AudioBuffer<float> back(2, 1);
+    back.clear();
+    if (reader != nullptr) reader->read(&back, 0, 1, 0, true, true);
+    const juce::int64 wavLength = reader != nullptr ? reader->lengthInSamples : -1;
+
+    juce::MidiMessageSequence seqA, seqB;
+    seqA.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0.0);
+    seqA.addEvent(juce::MidiMessage::noteOff(1, 60), 480.0);
+    seqB.addEvent(juce::MidiMessage::noteOn(1, 72, 0.8f), 0.0);
+    seqB.addEvent(juce::MidiMessage::noteOff(1, 72), 480.0);
+    suite::MidiDragButton::writeTempMidi("dm12_replace_test", seqA);
+    const auto midFile = suite::MidiDragButton::writeTempMidi("dm12_replace_test", seqB);
+    juce::MidiFile mf;
+    juce::FileInputStream midIn(midFile);
+    int firstNote = -1;
+    if (mf.readFrom(midIn) && mf.getNumTracks() > 0) {
+        for (const auto *e : *mf.getTrack(0)) {
+            if (e->message.isNoteOn()) {
+                firstNote = e->message.getNoteNumber();
+                break;
+            }
+        }
+    }
+    check(wavLength == 2400 && std::abs(back.getSample(0, 0) + 0.5f) < 0.001f && firstNote == 72,
+          "A second drag export must replace the first file (WAV " + juce::String(wavLength) + " samples, first sample "
+              + juce::String(back.getSample(0, 0), 3) + ", " + juce::String(wavFile.getSize()) + " bytes; MIDI first note " + juce::String(firstNote) + ")");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -851,6 +891,7 @@ int main()
     testStuckNotes(tmpDir);
     testUnisonAndBankStepping(tmpDir);
     testTailLength(tmpDir);
+    testDragExportsReplaceFiles();
 
     tmpDir.deleteRecursively();
 
