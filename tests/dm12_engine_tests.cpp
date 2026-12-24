@@ -1632,6 +1632,44 @@ void testParityAndAnalogRefinements()
         check(std::abs(fixedVsExp) < 0.05,
               "Fixed +2 portamento must slide exponentially (" + std::to_string(fixedVsExp) + " st from the Exponential glide)");
     }
+
+    // Manual p.64: OSC 1 PWM reaches 99%, so the short part of the pulse is 1% of the period.
+    {
+        auto renderPulse = [](int note, int os, std::vector<float> *buf) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            eng.setOversamplingFactor(os);
+            eng.setVintageDrift(0.0f);
+            auto p = Dm12Program::initProgram();
+            p.set(P_POLY_MODE, POLY_MONO);
+            p.set(P_OSC1_SAW_EN, 0);
+            p.set(P_OSC1_PULSE_EN, 1);
+            p.set(P_OSC1_PWM_SRC, 0);
+            p.set(P_OSC1_PWM_DEPTH, 255);
+            p.set(P_OSC2_LEVEL, 0);
+            p.set(P_VCF_FREQ, 255);
+            p.set(P_VCF_RES, 0);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            eng.loadProgram(p);
+            eng.noteOn(note, 1.0f);
+            (void)renderSamples(eng, 9600);
+            return renderSamples(eng, 14680, buf);
+        };
+        std::vector<float> buf;
+        (void)renderPulse(36, 1, &buf);
+        const auto [lo, hi] = std::minmax_element(buf.begin(), buf.end());
+        const float mid = 0.5f * (*lo + *hi);
+        const auto below = static_cast<size_t>(std::count_if(buf.begin(), buf.end(), [mid](float x) { return x < mid; }));
+        const double shortPart = static_cast<double>(std::min(below, buf.size() - below)) / static_cast<double>(buf.size());
+        const auto c7x1 = renderPulse(96, 1, nullptr);
+        const auto c7x4 = renderPulse(96, 4, nullptr);
+        check(shortPart < 0.02 && c7x1.allFinite && c7x4.allFinite && c7x1.peak < 1.0f && c7x4.peak < 1.0f,
+              "PWM 255 must give a 99% pulse (short part " + std::to_string(shortPart) + " of the period; C7 peak "
+              + std::to_string(c7x1.peak) + " at 1x, " + std::to_string(c7x4.peak) + " at 4x)");
+    }
 }
 
 void testPass1DspFixes()
