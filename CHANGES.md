@@ -1,5 +1,9 @@
 # OpenAM-DM12 changes
 
+## 1.1.5
+- Envelopes finish the longest DECAY settings, and the exponential portamento modes reach their note at PORTA TIME 255. At DECAY 255 with curve 0 the decay stopped short of its end, so One-Shot notes never ended, Loop envelopes never restarted and the sustain slope never ran. The glide stopped 3.7 cents short at 48 kHz and 15.5 cents short at 192 kHz.
+- The plugin reports a 132 s tail, which covers a One-Shot note at the longest attack, decay and release (it reported 48 s), so offline bounces keep the whole note.
+
 ## 1.1.4
 - Turning MPE off, or flipping the sustain pedal polarity, while notes are held no longer leaves them sounding.
 - In Lookahead limiter mode, Aux 1 and Aux 2 are delayed with Main, so split outputs stay in time.
