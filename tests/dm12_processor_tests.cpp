@@ -585,6 +585,31 @@ void testStuckNotes(const juce::File &tmpDir)
         checkSilent(*proc, 64, "MIDI channel set to 1 while a channel 2 key is held");
     }
 
+    // MPE turns off while a member-channel key is held, so the channel filter now drops its note-off.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        auto ext = proc->getExtendedSettings();
+        ext.rt.midiChannelFilter = 1;
+        ext.rt.mpeEnabled = true;
+        proc->applyExtendedSettings(ext);
+        play(*proc, {{0, on(60, 2)}}, 64, 4800);
+        ext.rt.mpeEnabled = false;
+        proc->applyExtendedSettings(ext);
+        play(*proc, {{0, off(60, 2)}}, 64, 4800);
+        checkSilent(*proc, 64, "MPE turned off while a channel 2 key is held");
+    }
+
+    // The sustain polarity flips while the pedal is down, so the pedal-up now reads as pedal-down.
+    {
+        auto proc = initPatchProcessor(tmpDir, 64);
+        play(*proc, {{0, cc(64, 127)}, {10, on(60)}, {500, off(60)}}, 64, 4800);
+        auto ext = proc->getExtendedSettings();
+        ext.rt.sustainInverted = true;
+        proc->applyExtendedSettings(ext);
+        play(*proc, {{0, cc(64, 0)}}, 64, 4800);
+        checkSilent(*proc, 64, "sustain polarity flipped while the pedal is down");
+    }
+
     // MIDI learn takes the next CC, which here is the pedal-up.
     {
         auto proc = initPatchProcessor(tmpDir, 64);
