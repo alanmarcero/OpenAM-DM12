@@ -1534,16 +1534,18 @@ void OpenAmDm12Editor::launchExportFileChooser(bool fullBank, bool asZip)
     });
 }
 
-void OpenAmDm12Editor::drawLfoWaveformMatrix(juce::Graphics &g)
+void OpenAmDm12Editor::drawLfoWaveformMatrix(juce::Graphics &g, const dm12::Telemetry &telem)
 {
     const int shape1 = processor_.getRawParam(dm12::P_LFO1_SHAPE);
     const int shape2 = processor_.getRawParam(dm12::P_LFO2_SHAPE);
+    // Manual 8.2.3: the lit shape LED glows with its LFO. The 0.35 floor keeps the selected shape visible.
+    auto glow = [this](float lfo) { return reducedMotion_ ? 1.0f : std::clamp(0.5f + 0.5f * lfo, 0.35f, 1.0f); };
     for (int i = 0; i < dm12::NUM_LFO_SHAPES; ++i) {
         const float cy = 94.0f + static_cast<float>(i) * 15.8f;
-        dm12ui::drawSmallAmberLed(g, {339.0f, cy}, 3.1f, (shape1 == i) ? 1.0f : 0.0f);
+        dm12ui::drawSmallAmberLed(g, {339.0f, cy}, 3.1f, (shape1 == i) ? glow(telem.lfo1Value) : 0.0f);
         dm12ui::drawLfoShapeGlyph(g, {347.0f, cy - 6.0f, 24.0f, 12.0f}, i,
                                   (shape1 == i || shape2 == i) ? juce::Colour(0xFFEAF0F7) : juce::Colour(0xFF9EA6B2));
-        dm12ui::drawSmallAmberLed(g, {379.0f, cy}, 3.1f, (shape2 == i) ? 1.0f : 0.0f);
+        dm12ui::drawSmallAmberLed(g, {379.0f, cy}, 3.1f, (shape2 == i) ? glow(telem.lfo2Value) : 0.0f);
     }
     if (ccBadgesEnabled_) {
         const int cc1 = processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_LFO1_SHAPE));
@@ -1694,7 +1696,7 @@ void OpenAmDm12Editor::drawControlLabelsAndWidgets(juce::Graphics &g, const dm12
     if (clip.intersects(juce::Rectangle<float>(1528.0f, 90.0f, 26.0f, 104.0f)))
         dm12ui::drawEnvCurveGlyphs(g, {1532.0f, 94.0f, 18.0f, 96.0f}, lcdState_.envCurvesMode);
     if (clip.intersects(juce::Rectangle<float>(328.0f, 80.0f, 62.0f, 128.0f)))
-        drawLfoWaveformMatrix(g);
+        drawLfoWaveformMatrix(g, telem);
     const auto lcdRect = lcdBezelLogicalRect();
     if (clip.intersects(lcdRect.expanded(6.0f)))
         dm12ui::drawGraphicLcd(g, lcdRect, processor_, lcdState_, telem, reducedMotion_);

@@ -156,7 +156,7 @@ private:
 
     void drawControlLabelsAndWidgets(juce::Graphics &g, const dm12::Telemetry &telem);
     void drawVoiceAndOctaveLeds(juce::Graphics &g, const dm12::Telemetry &telem);
-    void drawLfoWaveformMatrix(juce::Graphics &g);
+    void drawLfoWaveformMatrix(juce::Graphics &g, const dm12::Telemetry &telem);
     void drawCompactPerformanceStrip(juce::Graphics &g, const dm12::Telemetry &telem);
 
     void openPatchBrowserOverlay();
