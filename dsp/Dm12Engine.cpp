@@ -19,6 +19,8 @@ constexpr float kInvOtaVt = 1.0f / kOtaVt;
 constexpr float kVcaHeadroom = 2.0f;
 constexpr float kInvVcaHeadroom = 1.0f / kVcaHeadroom;
 constexpr float kBassBoostGain = 2.9810717f; // 10^(12/20) - 1 (+12 dB low shelf)
+constexpr double kNoiseRollOffHz = 30.0;     // Pink-noise low-frequency roll-off. Manual 8.3.10 gives no corner frequency.
+constexpr float kNoiseGain = 0.309f;         // Keeps the 20 Hz..20 kHz noise RMS of the old pink/white mix.
 constexpr float kVcfMinHz = 50.0f;           // DeepMind 12 manual: VCF 50 Hz .. 20 kHz
 constexpr float kVcfSpanOct = 8.64385619f;   // log2(20000 / 50)
 constexpr float kVcfKybdPivotNote = 36.0f;   // C2 hardware DCO/VCF tracking pivot (matches OpenAM-01)
@@ -339,12 +341,14 @@ void Dm12Engine::updateNoiseCoeffs() noexcept
 {
     const double osSr = std::max(8000.0, sampleRate_ * static_cast<double>(oversampleFactor_));
     const double ratio = 44100.0 / osSr;
-    pinkA0_ = static_cast<float>(std::pow(0.9970, ratio));
-    pinkA1_ = static_cast<float>(std::pow(0.9850, ratio));
-    pinkA2_ = static_cast<float>(std::pow(0.9500, ratio));
-    pinkG0_ = (1.0f - pinkA0_) * (0.0299f / 0.0030f);
-    pinkG1_ = (1.0f - pinkA1_) * (0.0324f / 0.0150f);
-    pinkG2_ = (1.0f - pinkA2_) * (0.0480f / 0.0500f);
+    // Economy pinking filter designed at 44.1 kHz. Each pole moves to osSr and keeps its branch's DC gain.
+    pinkA0_ = static_cast<float>(std::pow(0.99765, ratio));
+    pinkA1_ = static_cast<float>(std::pow(0.96300, ratio));
+    pinkA2_ = static_cast<float>(std::pow(0.57000, ratio));
+    pinkG0_ = (1.0f - pinkA0_) * (0.0990460f / 0.00235f);
+    pinkG1_ = (1.0f - pinkA1_) * (0.2965164f / 0.03700f);
+    pinkG2_ = (1.0f - pinkA2_) * (1.0526913f / 0.43000f);
+    pinkLowA_ = static_cast<float>(std::exp(-2.0 * kPi * kNoiseRollOffHz / osSr));
     noiseSrScale_ = static_cast<float>(std::sqrt(osSr / 44100.0));
 }
 
@@ -406,7 +410,7 @@ void Dm12Engine::reset()
         v.lastLevel = 0.0f;
         v.lastSampleL = v.lastSampleR = 0.0f;
         v.declickL = v.declickR = 0.0f;
-        v.pinkB0 = v.pinkB1 = v.pinkB2 = 0.0f;
+        v.pinkB0 = v.pinkB1 = v.pinkB2 = v.pinkLow = 0.0f;
     }
     voiceAgeCounter_ = 1;
     for (auto &d : busDecimators_) {
@@ -2532,8 +2536,9 @@ float Dm12Engine::nextNoiseSample(Voice &v) noexcept
     v.pinkB0 = pinkA0_ * v.pinkB0 + white * pinkG0_;
     v.pinkB1 = pinkA1_ * v.pinkB1 + white * pinkG1_;
     v.pinkB2 = pinkA2_ * v.pinkB2 + white * pinkG2_;
-    const float pink = (v.pinkB0 + v.pinkB1 + v.pinkB2 + white * 0.184f) * 1.45f;
-    return 0.55f * pink + 0.45f * white;
+    const float pink = v.pinkB0 + v.pinkB1 + v.pinkB2 + white * 0.1848f;
+    v.pinkLow = pinkLowA_ * v.pinkLow + (1.0f - pinkLowA_) * pink;
+    return (pink - v.pinkLow) * kNoiseGain;
 }
 
 void Dm12Engine::render(float *outL, float *outR, int numSamples)
@@ -3226,6 +3231,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             v.pinkB0 = flushDenormal(v.pinkB0);
             v.pinkB1 = flushDenormal(v.pinkB1);
             v.pinkB2 = flushDenormal(v.pinkB2);
+            v.pinkLow = flushDenormal(v.pinkLow);
         }
 
         // Update global mod caches for next chunk
