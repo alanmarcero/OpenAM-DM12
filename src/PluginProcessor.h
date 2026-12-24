@@ -392,6 +392,8 @@ private:
     int midiBankMsb_ = 0;
     int midiBankLsb_ = 0;
     int midiChannelFilter_ = 0;
+    bool mpeEnabled_ = false;
+    bool sustainInverted_ = false;
     bool bypassed_ = false;
     float cpuLoadSmooth_ = 0.0f;
     bool midiOutEnabledAudio_ = true;

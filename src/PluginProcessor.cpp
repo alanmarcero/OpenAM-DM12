@@ -936,9 +936,12 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
     // 1. Wait-free RT settings, tuning table & chord memory snapshot reads
     const auto &rt = rtSettingsBuf_.read();
     midiOutEnabledAudio_ = rt.midiOutEnabled;
-    if (rt.midiChannelFilter != midiChannelFilter_) {
-        // The new channel filters out the note-offs of keys held on the old one, so release them now.
+    if (rt.midiChannelFilter != midiChannelFilter_ || rt.mpeEnabled != mpeEnabled_ || rt.sustainInverted != sustainInverted_) {
+        // A new channel filter or MPE setting can drop the note-offs of held keys.
+        // A new sustain polarity reads the next pedal-up as pedal-down. So release all notes now.
         midiChannelFilter_ = rt.midiChannelFilter;
+        mpeEnabled_ = rt.mpeEnabled;
+        sustainInverted_ = rt.sustainInverted;
         engine_.allNotesOff();
         for (auto &a : activeNotesUi_) a.store(0, std::memory_order_relaxed);
     }
