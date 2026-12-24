@@ -92,8 +92,9 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    // Longest release to -60 dB: 47.1 s (R 255 time constant 7.2 s with the slowest R curve). The engine has no FX ring.
-    double getTailLengthSeconds() const override { return 48.0; }
+    // One-Shot ignores note-off, so the longest note after it runs attack 32.0 s, decay 52.4 s at curve 0, and release
+    // 47.1 s to -60 dB (R 255 time constant 7.2 s with the slowest R curve). The engine has no FX ring.
+    double getTailLengthSeconds() const override { return 132.0; }
 
     int getNumPrograms() override;
     int getCurrentProgram() override;

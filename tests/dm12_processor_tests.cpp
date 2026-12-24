@@ -829,6 +829,18 @@ void testTailLength(const juce::File &tmpDir)
     const float end = play(*proc, {}, 512, 4800);
     check(end < 0.001f, "Release must be below -60 dBFS at the end of the " + juce::String(proc->getTailLengthSeconds()) + " s tail (held peak "
                             + juce::String(held, 3) + ", end peak " + juce::String(end, 6) + ")");
+
+    // One-Shot ignores note-off, so the note runs attack 255 (32.0 s), decay 255 at curve 0 (52.4 s at most),
+    // and the slowest release.
+    proc->setRawParamFromUi(dm12::P_ENV_TRIG_MODE, 3);
+    proc->setRawParamFromUi(dm12::P_ENV1_A, 255);
+    proc->setRawParamFromUi(dm12::P_ENV1_D, 255);
+    proc->setRawParamFromUi(dm12::P_ENV1_D_CURVE, 0);
+    proc->setRawParamFromUi(dm12::P_ENV1_S, 254);
+    play(*proc, {{0, on(48)}, {1, off(48)}}, 512, tail + 1 - 4800);
+    const float oneShotEnd = play(*proc, {}, 512, 4800);
+    check(oneShotEnd < 0.001f, "A One-Shot note must be below -60 dBFS at the end of the " + juce::String(proc->getTailLengthSeconds())
+                                   + " s tail (end peak " + juce::String(oneShotEnd, 6) + ")");
 }
 
 // Drag WAV and Drag MIDI reuse one file per program name. A second export must replace the first, not append to it.
