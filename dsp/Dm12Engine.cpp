@@ -2895,8 +2895,13 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
 
             const float osc1PmDep = std::clamp(osc1PmBase + mod.osc1PmDep + voicePressure * osc1AftPm + modWheelSmooth_ * osc1MwPm, -1.5f, 1.5f);
             const float osc2PmDep = std::clamp(osc2PmBase + mod.osc2PmDep + voicePressure * osc2AftPm + modWheelSmooth_ * osc2MwPm, -1.5f, 1.5f);
-            const float osc1PmSt = evalPitchModSrc(osc1PmSel) * osc1PmDep * 12.0f;
-            const float osc2PmSt = evalPitchModSrc(osc2PmSel) * osc2PmDep * 12.0f;
+            // Manual p.63: PITCH MOD gives 2.2 st at 40% fader travel and 36 st at full travel.
+            auto pitchModSt = [](float depth) {
+                const float d = std::min(std::abs(depth), 1.0f);
+                return std::copysign(d <= 0.4f ? d * 5.5f : 2.2f + (d - 0.4f) * (33.8f / 0.6f), depth);
+            };
+            const float osc1PmSt = evalPitchModSrc(osc1PmSel) * pitchModSt(osc1PmDep);
+            const float osc2PmSt = evalPitchModSrc(osc2PmSel) * pitchModSt(osc2PmDep);
 
             const float tuned1 = tunedMidiNote(v.currentNote1);
             const float tuned2 = tunedMidiNote(v.currentNote2);
