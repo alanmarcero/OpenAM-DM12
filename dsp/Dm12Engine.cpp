@@ -848,7 +848,7 @@ int Dm12Engine::allocateVoiceSlot(int maxVoices)
 
     // 2. Steal releasing voice according to priority
     int bestRel = -1;
-    float lowestRelLvl = 1e9f;
+    double lowestRelLvl = 1e9;
     for (int i = 0; i < limit; ++i) {
         const auto &v = voices_[static_cast<size_t>(i)];
         if (!v.gate && v.env1.level < lowestRelLvl) {
@@ -1145,13 +1145,13 @@ void Dm12Engine::triggerNoteDirect(int midiNote, float velocity01, int sourceKey
         if (fixedOffset != 0.0f) {
             v.currentNote1 = v.targetNote + fixedOffset;
             v.currentNote2 = v.targetNote + fixedOffset;
-            v.portaStartNote = v.currentNote1;
+            v.portaStartNote = static_cast<float>(v.currentNote1);
         } else if (program_.get(P_PORTA_TIME) > 0 && (!fingeredMode || anyGateHeld || isLegatoReuse)) {
             if (!isLegatoReuse) {
                 v.currentNote1 = prevNoteFloat;
                 v.currentNote2 = prevNoteFloat;
             }
-            v.portaStartNote = v.currentNote1;
+            v.portaStartNote = static_cast<float>(v.currentNote1);
         } else {
             v.currentNote1 = v.targetNote;
             v.currentNote2 = v.targetNote;
@@ -1891,12 +1891,12 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
             const float w = warpCurve(env.stagePhase, aCurve);
             env.level = env.startLevel + (1.0f - env.startLevel) * w;
         }
-        return env.level;
+        return static_cast<float>(env.level);
     }
 
     if (env.stage == EnvState::Decay) {
         const float tau = decayRelTauSec(dNorm);
-        const float span = env.startLevel - sNorm;
+        const double span = env.startLevel - sNorm;
         if (span <= 1e-4f) {
             env.stagePhase += dt / std::max(0.001f, tau * 2.2f);
             env.level = sNorm;
@@ -1915,15 +1915,15 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
                     env.sustainElapsed = 0.0f;
                 }
             }
-            return env.level;
+            return static_cast<float>(env.level);
         }
 
         // Falling curve: dCurve=-1 (raw 0, hardware default) is concave RC discharge; +1 (raw 255) is convex.
-        const float u = std::clamp((env.level - sNorm) / span, 0.0f, 1.0f);
+        const double u = std::clamp((env.level - sNorm) / span, 0.0, 1.0);
         const float topRate = (dCurve <= 0.0f) ? (1.25f - 0.65f * dCurve) : (1.25f - 0.90f * dCurve);
         const float tailRate = (dCurve <= 0.0f) ? (2.60f + 1.65f * dCurve) : (2.60f + 0.80f * dCurve);
-        const float rate = (tailRate + (topRate - tailRate) * u) / tau;
-        const float rem = (env.level - sNorm) * std::exp(-rate * dt) - 1.5e-4f * span * (dt / tau);
+        const double rate = (tailRate + (topRate - tailRate) * u) / tau;
+        const double rem = (env.level - sNorm) * std::exp(-rate * dt) - 1.5e-4f * span * (dt / tau);
         if (rem <= 5e-4f * span) {
             env.level = sNorm;
             if (trigSrc == 3 && gate) {
@@ -1942,7 +1942,7 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
         } else {
             env.level = sNorm + rem;
         }
-        return env.level;
+        return static_cast<float>(env.level);
     }
 
     if (env.stage == EnvState::Sustain) {
@@ -1950,17 +1950,17 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
             env.stage = EnvState::Release;
             env.stagePhase = 0.0f;
             env.startLevel = env.level;
-            return env.level;
+            return static_cast<float>(env.level);
         }
         if (std::abs(sCurve) > 0.01f) {
             env.sustainElapsed += dt;
             const float target = (sCurve > 0.0f) ? 1.0f : 0.0f;
-            const float rate = sCurve * sCurve * 0.25f;
-            env.level = std::clamp(env.level + (target - env.level) * (1.0f - std::exp(-dt * rate)), 0.0f, 1.0f);
-            return env.level;
+            const double rate = sCurve * sCurve * 0.25f;
+            env.level = std::clamp(env.level + (target - env.level) * (1.0f - std::exp(-dt * rate)), 0.0, 1.0);
+            return static_cast<float>(env.level);
         }
         env.level += (sNorm - env.level) * std::min(1.0f, dt * 80.0f);
-        return env.level;
+        return static_cast<float>(env.level);
     }
 
     // Asymptotic variable-curve exponential release: fades smoothly through -100 dBFS with zero abrupt cutoff.
@@ -1970,19 +1970,19 @@ float Dm12Engine::advanceEnvelope(EnvState &env, int envIdx, bool gate, float dt
         return 0.0f;
     }
     const float tau = decayRelTauSec(rNorm);
-    const float u = std::clamp(env.level / std::max(env.startLevel, 1e-5f), 0.0f, 1.0f);
+    const double u = std::clamp(env.level / std::max(env.startLevel, 1e-5), 0.0, 1.0);
     const float topRate = (rCurve <= 0.0f) ? (1.25f - 0.65f * rCurve) : (1.25f - 0.90f * rCurve);
     const float tailRate = (rCurve <= 0.0f) ? (2.60f + 1.65f * rCurve) : (2.60f + 0.80f * rCurve);
-    const float rate = (tailRate + (topRate - tailRate) * u) / tau;
+    const double rate = (tailRate + (topRate - tailRate) * u) / tau;
     env.level *= std::exp(-rate * dt);
     if (env.level < 2.5e-5f) {
-        env.level = std::max(0.0f, env.level - 2.5e-5f * std::min(1.0f, dt / std::max(0.002f, tau * 0.35f)));
+        env.level = std::max(0.0, env.level - 2.5e-5f * std::min(1.0f, dt / std::max(0.002f, tau * 0.35f)));
         if (env.level <= 1e-7f) {
             env.level = 0.0f;
             env.stage = EnvState::Idle;
         }
     }
-    return env.level;
+    return static_cast<float>(env.level);
 }
 
 float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
@@ -2104,9 +2104,9 @@ float Dm12Engine::readModSource(const Voice &v, int src, float lfo1Val, float lf
         case MSRC_PRESSURE:    return std::max({aftertouchSmooth_, v.polyPressure, mpeMember ? mpeCh.pressure : 0.0f});
         case MSRC_LFO1:        return lfo1Val;
         case MSRC_LFO2:        return lfo2Val;
-        case MSRC_ENV1:        return v.env1.level;
-        case MSRC_ENV2:        return v.env2.level;
-        case MSRC_ENV3:        return v.env3.level;
+        case MSRC_ENV1:        return static_cast<float>(v.env1.level);
+        case MSRC_ENV2:        return static_cast<float>(v.env2.level);
+        case MSRC_ENV3:        return static_cast<float>(v.env3.level);
         case MSRC_NOTE_NUM:    return (static_cast<float>(v.midiNote) - 60.0f) / 60.0f;
         case MSRC_NOTE_VEL:    return v.velocity;
         case MSRC_CTRL_SEQ:    return seqCurrentVal_;
@@ -2835,7 +2835,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
 
             // Portamento glide
             const float effPorta = std::clamp(portaTimeBase + mod.portaTime, 0.0f, 1.0f);
-            auto glideNote = [&](float &cur, float balSign) {
+            auto glideNote = [&](double &cur, float balSign) {
                 // Manual p.78: positive balance shortens only the OSC 1 glide, negative only OSC 2. At full balance it is instant.
                 const float balScale = std::clamp(1.0f - std::max(0.0f, -balSign * portaBal), 0.0f, 1.0f);
                 if (effPorta <= 0.002f || balScale <= 0.0f || std::abs(v.targetNote - cur) < 0.0005f) {
@@ -2845,16 +2845,16 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 const float timeSec = envTimeSec(effPorta, 0.008f, 10.0f) * balScale;
                 if (portaMode == 2 || portaMode == 3) {
                     const float step = (12.0f / timeSec) * dt;
-                    if (cur < v.targetNote) cur = std::min(v.targetNote, cur + step);
-                    else cur = std::max(v.targetNote, cur - step);
+                    if (cur < v.targetNote) cur = std::min<double>(v.targetNote, cur + step);
+                    else cur = std::max<double>(v.targetNote, cur - step);
                 } else if (portaMode >= 4) {
                     const float coeff = 1.0f - std::exp(-dt / (timeSec * 0.35f));
                     cur += (v.targetNote - cur) * coeff;
                 } else {
                     const float span = std::max(1.0f, std::abs(v.targetNote - v.portaStartNote));
                     const float step = (span / timeSec) * dt;
-                    if (cur < v.targetNote) cur = std::min(v.targetNote, cur + step);
-                    else cur = std::max(v.targetNote, cur - step);
+                    if (cur < v.targetNote) cur = std::min<double>(v.targetNote, cur + step);
+                    else cur = std::max<double>(v.targetNote, cur - step);
                 }
             };
             glideNote(v.currentNote1, -1.0f);
@@ -2905,14 +2905,14 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float osc1PmSt = evalPitchModSrc(osc1PmSel) * pitchModSt(osc1PmDep);
             const float osc2PmSt = evalPitchModSrc(osc2PmSel) * pitchModSt(osc2PmDep);
 
-            const float tuned1 = tunedMidiNote(v.currentNote1);
-            const float tuned2 = tunedMidiNote(v.currentNote2);
+            const float tuned1 = tunedMidiNote(static_cast<float>(v.currentNote1));
+            const float tuned2 = tunedMidiNote(static_cast<float>(v.currentNote2));
             float analogCal1St = 0.0f;
             float analogCal2St = 0.0f;
             if (analog && analogVintage > 0.0f) {
                 const float driftScale = 0.25f + 0.75f * vintageDrift_;
                 const float baseCents = 1.2f * openam_unison::trim(card, 0)
-                    + 0.24f * openam_unison::trim(card, 1) * (v.currentNote1 - 60.0f) / 12.0f
+                    + 0.24f * openam_unison::trim(card, 1) * (static_cast<float>(v.currentNote1) - 60.0f) / 12.0f
                     + (0.7f * openam_unison::wander(card * 2u, analogTime_) + thermal_) * driftScale;
                 analogCal1St = analogVintage * baseCents * 0.01f;
                 const float pairDiffSt = std::fabs(osc2RangeSt + osc2PitchBaseSt - osc1RangeSt);
@@ -2979,7 +2979,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float effVcfEnv = std::clamp(vcfEnvBase + mod.vcfEnv, -1.5f, 1.5f) * velEnvScale;
 
             const float baseCutOct = vcfFreqBase * kVcfSpanOct;
-            const float kybdOct = vcfKybd * ((v.currentNote1 - kVcfKybdPivotNote) / 12.0f);
+            const float kybdOct = vcfKybd * ((static_cast<float>(v.currentNote1) - kVcfKybdPivotNote) / 12.0f);
             const float envOct = vcfEnvPol * effVcfEnv * env2 * 8.0f;
             const float lfoOct = vcfLfoSrc * effVcfLfo * 4.0f;
             const float pbOct = voiceWheel * vcfPbFreq * 3.0f;
