@@ -341,15 +341,20 @@ public:
         std::string description;
         int expectedCount = -1;
         std::vector<double> cents;
+        bool descriptionRead = false;
 
         while (std::getline(iss, line)) {
             const auto first = line.find_first_not_of(" \t\r\n");
-            if (first == std::string::npos)
+            if (first == std::string::npos) {
+                // The Scala format marks a missing description with an empty line.
+                descriptionRead = true;
                 continue;
+            }
             if (line[first] == '!')
                 continue;
             const std::string trimmed = line.substr(first);
-            if (description.empty() && expectedCount < 0) {
+            if (!descriptionRead) {
+                descriptionRead = true;
                 description = trimmed;
                 continue;
             }

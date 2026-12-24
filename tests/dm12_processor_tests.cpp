@@ -483,6 +483,18 @@ void testLastSessionState(const juce::File &tmpDir)
     }
 }
 
+void testScalaEmptyDescription()
+{
+    // The Scala format puts an empty line where a scale has no description.
+    std::string scl = "! t.scl\n!\n\n 12\n!\n";
+    for (int step = 1; step <= 12; ++step) scl += " " + std::to_string(step * 100) + ".0\n";
+    suite::TuningTable table;
+    const bool loaded = table.loadSclText(scl);
+    check(loaded && std::abs(table.noteToHz(72) / table.noteToHz(60) - 2.0) < 1e-9,
+          "A Scala file with an empty description line must load (loaded " + juce::String(loaded ? 1 : 0)
+              + ", octave ratio " + juce::String(table.noteToHz(72) / table.noteToHz(60), 9) + ")");
+}
+
 } // namespace
 
 // Stuck notes: MIDI goes through processBlock at varied sample offsets and block sizes, as from a host.
@@ -798,6 +810,7 @@ int main()
     testStateCompareChordMemoryAndNoHostGestures(tmpDir);
     testAbUndoLockRandomizeMutateAndSections(tmpDir);
     testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(tmpDir);
+    testScalaEmptyDescription();
     testLastSessionState(tmpDir);
     testStuckNotes(tmpDir);
     testUnisonAndBankStepping(tmpDir);
