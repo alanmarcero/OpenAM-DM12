@@ -201,6 +201,9 @@ void decodeHardwareFields(Dm12Program &prog) noexcept
             prog.bendOffsetForm |= static_cast<uint8_t>(1u << i);
         }
     }
+    if (auto &len = prog.raw[P_SEQ_LENGTH]; len <= 30) {
+        len = static_cast<uint8_t>(len + 1);
+    }
 }
 
 Dm12Program encodeHardwareFields(Dm12Program prog) noexcept
@@ -213,6 +216,10 @@ Dm12Program encodeHardwareFields(Dm12Program prog) noexcept
         if (v >= -24 && v <= 24 && (v < 0 || (offsetForm && v < 24))) {
             b = static_cast<uint8_t>(v + 232);
         }
+    }
+    // The hardware minimum is 2 steps, so the plugin's 1 step exports as 2.
+    if (auto &len = prog.raw[P_SEQ_LENGTH]; len >= 1 && len <= 31) {
+        len = static_cast<uint8_t>(len - 1);
     }
     return prog;
 }
