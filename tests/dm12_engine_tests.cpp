@@ -1583,6 +1583,50 @@ void testParityAndAnalogRefinements()
         check(std::abs(st40 - 2.2) < 0.1 && std::abs(st100 - 36.0) < 0.1,
               "PITCH MOD must give 2.2 st at raw 102 and 36 st at raw 255 (got " + std::to_string(st40) + " / " + std::to_string(st100) + ")");
     }
+
+    // Portamento: the pitch of one oscillator in a 50 ms window that starts atSec after a glide to C4 begins.
+    {
+        auto glideHz = [](bool osc2, int balance, int time, int mode, int fromNote, double atSec) {
+            Dm12Engine eng;
+            eng.prepare(48000.0, 256);
+            eng.setVintageDrift(0.0f);
+            auto p = Dm12Program::initProgram();
+            p.set(P_POLY_MODE, POLY_MONO);
+            p.set(P_OSC1_SAW_EN, osc2 ? 0 : 1);
+            p.set(P_OSC1_PULSE_EN, 0);
+            p.set(P_OSC2_LEVEL, osc2 ? 255 : 0);
+            p.set(P_VCF_FREQ, 160);
+            p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VOICE_DRIFT, 0);
+            p.set(P_ENV1_A, 0);
+            p.set(P_ENV1_S, 255);
+            p.set(P_PORTA_TIME, static_cast<uint8_t>(time));
+            p.set(P_PORTA_MODE, static_cast<uint8_t>(mode));
+            p.set(P_PORTA_BALANCE, static_cast<uint8_t>(balance));
+            eng.loadProgram(p);
+            // The first note glides from the engine's start note, so play fromNote once to set the glide origin.
+            eng.noteOn(fromNote, 1.0f);
+            (void)renderSamples(eng, 480);
+            eng.noteOff(fromNote);
+            (void)renderSamples(eng, 480);
+            eng.noteOn(60, 1.0f);
+            (void)renderSamples(eng, static_cast<int>(atSec * 48000.0));
+            std::vector<float> buf;
+            (void)renderSamples(eng, 2400, &buf);
+            return zeroCrossHz(buf, 48000.0);
+        };
+        auto semis = [](double hz, double refHz) { return 12.0 * std::log2(hz / refHz); };
+        const double osc1C4 = glideHz(false, 128, 0, 0, 48, 0.05);
+        const double osc2C4 = glideHz(true, 128, 0, 0, 48, 0.05);
+
+        // Manual p.78: PORTA-OSC-BAL +127 removes the OSC 1 glide and -127 removes the OSC 2 glide. The other oscillator keeps its time.
+        const double osc1Snap = semis(glideHz(false, 255, 255, 0, 48, 0.05), osc1C4);
+        const double osc2Snap = semis(glideHz(true, 1, 255, 0, 48, 0.05), osc2C4);
+        const double osc2Kept = semis(glideHz(true, 255, 255, 0, 48, 1.0), glideHz(true, 128, 255, 0, 48, 1.0));
+        check(std::abs(osc1Snap) < 0.1 && std::abs(osc2Snap) < 0.1 && std::abs(osc2Kept) < 0.05,
+              "PORTA-OSC-BAL must remove one glide and keep the other (OSC 1 at +127: " + std::to_string(osc1Snap)
+              + " st, OSC 2 at -127: " + std::to_string(osc2Snap) + " st, OSC 2 at +127 vs 0: " + std::to_string(osc2Kept) + " st)");
+    }
 }
 
 void testPass1DspFixes()

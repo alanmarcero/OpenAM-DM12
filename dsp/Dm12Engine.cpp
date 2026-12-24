@@ -2835,11 +2835,12 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             // Portamento glide
             const float effPorta = std::clamp(portaTimeBase + mod.portaTime, 0.0f, 1.0f);
             auto glideNote = [&](float &cur, float balSign) {
-                if (effPorta <= 0.002f || std::abs(v.targetNote - cur) < 0.0005f) {
+                // Manual p.78: positive balance shortens only the OSC 1 glide, negative only OSC 2. At full balance it is instant.
+                const float balScale = std::clamp(1.0f - std::max(0.0f, -balSign * portaBal), 0.0f, 1.0f);
+                if (effPorta <= 0.002f || balScale <= 0.0f || std::abs(v.targetNote - cur) < 0.0005f) {
                     cur = v.targetNote;
                     return;
                 }
-                const float balScale = std::clamp(1.0f + balSign * portaBal * 0.75f, 0.2f, 2.0f);
                 const float timeSec = envTimeSec(effPorta, 0.008f, 4.5f) * balScale;
                 if (portaMode == 2 || portaMode == 3) {
                     const float step = (12.0f / timeSec) * dt;
