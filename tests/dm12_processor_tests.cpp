@@ -324,6 +324,31 @@ void testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(const juce::File &tmpDir)
     proc.applyExtendedSettings(ext);
     check(proc.getLatencySamples() == 0, "Zero Latency Mode + clamped limiterMode=99 must report 0 PDC");
 
+    // Lookahead delays Main, so voices on Aux 1 and Aux 2 must start on the same sample as Main.
+    {
+        OpenAmDm12Processor auxProc;
+        auxProc.setUserBanksFolderForTesting(tmpDir.getChildFile("AuxBanks"));
+        auxProc.enableAllBuses();
+        auto auxExt = auxProc.getExtendedSettings();
+        auxExt.rt.limiterMode = 3;
+        auxProc.applyExtendedSettings(auxExt);
+        auxProc.prepareToPlay(48000.0, 2048);
+        auxProc.loadInitPatch();
+        juce::AudioBuffer<float> busAudio(6, 2048);
+        juce::MidiBuffer chord;
+        for (int note : {60, 64, 67}) chord.addEvent(juce::MidiMessage::noteOn(1, note, 0.85f), 0);
+        auxProc.processBlock(busAudio, chord);
+        std::array<int, 3> onset{-1, -1, -1};
+        for (int bus = 0; bus < 3; ++bus) {
+            for (int i = 0; i < 2048 && onset[static_cast<size_t>(bus)] < 0; ++i) {
+                if (std::abs(busAudio.getSample(bus * 2, i)) > 1e-4f) onset[static_cast<size_t>(bus)] = i;
+            }
+        }
+        check(onset[0] >= 64 && std::abs(onset[1] - onset[0]) <= 2 && std::abs(onset[2] - onset[0]) <= 2,
+              "Lookahead must delay Aux 1/2 with Main (onsets " + juce::String(onset[0]) + ", "
+                  + juce::String(onset[1]) + ", " + juce::String(onset[2]) + ")");
+    }
+
     // 2. MIDI Out: incoming DAW note must NOT be echoed back as a duplicate note!
     proc.selectBankAndSlot(0, 0);
     proc.setRawParamFromUi(dm12::P_ARP_ON, 0);
