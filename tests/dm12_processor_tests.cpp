@@ -813,6 +813,24 @@ void testUnisonAndBankStepping(const juce::File &tmpDir)
     }
 }
 
+// A note at the longest release with the slowest release curve is below -60 dBFS when the reported tail ends.
+void testTailLength(const juce::File &tmpDir)
+{
+    auto proc = initPatchProcessor(tmpDir, 512);
+    proc->setRawParamFromUi(dm12::P_VCF_FREQ, 255);
+    proc->setRawParamFromUi(dm12::P_VCF_ENV_DEPTH, 0);
+    proc->setRawParamFromUi(dm12::P_ENV1_A, 0);
+    proc->setRawParamFromUi(dm12::P_ENV1_S, 255);
+    proc->setRawParamFromUi(dm12::P_ENV1_R, 255);
+    proc->setRawParamFromUi(dm12::P_ENV1_R_CURVE, 0);
+    const float held = play(*proc, {{0, on(48)}, {24000, off(48)}}, 512, 48000);
+    const int tail = static_cast<int>(proc->getTailLengthSeconds() * 48000.0);
+    play(*proc, {}, 512, tail - 24000 - 4800);
+    const float end = play(*proc, {}, 512, 4800);
+    check(end < 0.001f, "Release must be below -60 dBFS at the end of the " + juce::String(proc->getTailLengthSeconds()) + " s tail (held peak "
+                            + juce::String(held, 3) + ", end peak " + juce::String(end, 6) + ")");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -832,6 +850,7 @@ int main()
     testLastSessionState(tmpDir);
     testStuckNotes(tmpDir);
     testUnisonAndBankStepping(tmpDir);
+    testTailLength(tmpDir);
 
     tmpDir.deleteRecursively();
 

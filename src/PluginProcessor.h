@@ -92,7 +92,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    // Longest release to -60 dB: 47.1 s (R 255 time constant 7.2 s with the slowest R curve). The engine has no FX ring.
+    double getTailLengthSeconds() const override { return 48.0; }
 
     int getNumPrograms() override;
     int getCurrentProgram() override;
