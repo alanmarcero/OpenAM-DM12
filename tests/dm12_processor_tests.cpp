@@ -297,18 +297,18 @@ void testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(const juce::File &tmpDir)
     // 1. Oversampling + isNonRealtime() + PDC setLatencySamples()
     auto ext = proc.getExtendedSettings();
     ext.rt.zeroLatencyMode = false;
-    ext.rt.realtimeQuality = 1; // 2x (4 samples)
-    ext.rt.offlineQuality = 2;  // 4x (6 samples)
+    ext.rt.realtimeQuality = 1; // 2x (3 samples)
+    ext.rt.offlineQuality = 2;  // 4x (5 samples)
     ext.rt.limiterMode = 3;     // Lookahead (64 samples)
     proc.applyExtendedSettings(ext);
     proc.prepareToPlay(48000.0, 256);
-    check(proc.getLatencySamples() == 68,
-          "2x OS (4) + Lookahead Limiter (64) must report 68 samples PDC (got " + juce::String(proc.getLatencySamples()) + ")");
+    check(proc.getLatencySamples() == 67,
+          "2x OS (3) + Lookahead Limiter (64) must report 67 samples PDC (got " + juce::String(proc.getLatencySamples()) + ")");
 
     proc.setNonRealtime(true);
     proc.prepareToPlay(48000.0, 256);
-    check(proc.getLatencySamples() == 70,
-          "Offline 4x OS (6) + Lookahead Limiter (64) must report 70 samples PDC (got " + juce::String(proc.getLatencySamples()) + ")");
+    check(proc.getLatencySamples() == 69,
+          "Offline 4x OS (5) + Lookahead Limiter (64) must report 69 samples PDC (got " + juce::String(proc.getLatencySamples()) + ")");
     proc.setNonRealtime(false);
 
     ext.rt.zeroLatencyMode = true;

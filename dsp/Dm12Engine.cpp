@@ -558,8 +558,9 @@ void Dm12Engine::setOversamplingFactor(int factor) noexcept
 
 int Dm12Engine::oversamplerLatencySamples() const noexcept
 {
-    if (oversampleFactor_ == 4) return 6;
-    if (oversampleFactor_ == 2) return 4;
+    // The 15-tap half-band decimators delay 2x by 3.4 samples and 4x by 5.4 samples (measured against 1x).
+    if (oversampleFactor_ == 4) return 5;
+    if (oversampleFactor_ == 2) return 3;
     return 0;
 }
 
