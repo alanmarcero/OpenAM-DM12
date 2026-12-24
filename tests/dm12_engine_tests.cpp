@@ -2492,6 +2492,21 @@ void testHardwareBendBytes(const std::string &path)
               + std::to_string(shiftSt) + " st)");
 }
 
+// The hardware stores SEQ LENGTH as steps - 2 (byte 14 = 16 steps).
+void testHardwareSeqLength(const std::string &path)
+{
+    std::ifstream ifs(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const bool pluginBank = path.find("OpenAM_DM12_Factory") != std::string::npos
+        || path.find("Alan_M_DM12_Bank_A") != std::string::npos;
+    for (const auto &prog : parseSyxBank(bytes.data(), bytes.size())) {
+        if (pluginBank || prog.name() == "TCS BASS 1") {
+            const auto steps = formatParamValue(P_SEQ_LENGTH, prog.get(P_SEQ_LENGTH));
+            check(steps == "16 steps", path + " '" + prog.name() + "' must play 16 sequencer steps (got " + steps + ")");
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     std::cout << "[dm12_engine_tests] Running 36-voice DSP engine verification...\n";
@@ -2509,6 +2524,7 @@ int main(int argc, char **argv)
 
     for (int i = 1; i < argc; ++i) {
         testRenderRealSyxBank(argv[i]);
+        testHardwareSeqLength(argv[i]);
         testHardwareBendBytes(argv[i]);
     }
 

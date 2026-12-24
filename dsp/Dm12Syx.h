@@ -47,6 +47,7 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
 std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len);
 
 // Hardware SysEx stores PBEND UP/DOWN as 0..24 or as semitones + 232 (208..255); the plugin stores int8.
+// It stores SEQ LENGTH as steps - 2; the plugin stores steps - 1.
 // parseSyxBank and serializeSyxBank apply these. Single-message parse and serialize keep the stored bytes.
 void decodeHardwareFields(Dm12Program &prog) noexcept;
 Dm12Program encodeHardwareFields(Dm12Program prog) noexcept;
