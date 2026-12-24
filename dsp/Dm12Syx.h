@@ -46,6 +46,11 @@ bool parseSingleSyxMessage(const uint8_t *data, size_t len, Dm12Program &outProg
 // Parse a buffer containing one or more concatenated DeepMind 12 SysEx messages (e.g., a 128-patch bank).
 std::vector<Dm12Program> parseSyxBank(const uint8_t *data, size_t len);
 
+// Hardware SysEx stores PBEND UP/DOWN as 0..24 or as semitones + 232 (208..255); the plugin stores int8.
+// parseSyxBank and serializeSyxBank apply these. Single-message parse and serialize keep the stored bytes.
+void decodeHardwareFields(Dm12Program &prog) noexcept;
+Dm12Program encodeHardwareFields(Dm12Program prog) noexcept;
+
 // Serialize a single program as a Single Program Dump (cmd = 0x02).
 // Uses prog.protocolVersion (6 -> 289 bytes, 7 -> 291 bytes).
 std::vector<uint8_t> serializeProgramDump(const Dm12Program &prog);
