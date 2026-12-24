@@ -2846,7 +2846,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     const float step = (12.0f / timeSec) * dt;
                     if (cur < v.targetNote) cur = std::min(v.targetNote, cur + step);
                     else cur = std::max(v.targetNote, cur - step);
-                } else if (portaMode == 4 || portaMode == 5) {
+                } else if (portaMode >= 4) {
                     const float coeff = 1.0f - std::exp(-dt / (timeSec * 0.35f));
                     cur += (v.targetNote - cur) * coeff;
                 } else {

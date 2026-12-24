@@ -1626,6 +1626,11 @@ void testParityAndAnalogRefinements()
         check(std::abs(osc1Snap) < 0.1 && std::abs(osc2Snap) < 0.1 && std::abs(osc2Kept) < 0.05,
               "PORTA-OSC-BAL must remove one glide and keep the other (OSC 1 at +127: " + std::to_string(osc1Snap)
               + " st, OSC 2 at -127: " + std::to_string(osc2Snap) + " st, OSC 2 at +127 vs 0: " + std::to_string(osc2Kept) + " st)");
+
+        // Manual p.77: the Fixed modes slide exponentially, so Fixed +2 follows an Exponential glide from D4.
+        const double fixedVsExp = semis(glideHz(false, 128, 255, 6, 60, 1.0), glideHz(false, 128, 255, 4, 62, 1.0));
+        check(std::abs(fixedVsExp) < 0.05,
+              "Fixed +2 portamento must slide exponentially (" + std::to_string(fixedVsExp) + " st from the Exponential glide)");
     }
 }
 
