@@ -2949,7 +2949,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             };
             const float pwmAmt = std::clamp(osc1PwmBase * evalWaveModSrc(osc1PwmSrc) + mod.pwmDep, -1.0f, 1.0f);
             const float pwTrim = analog ? (0.005f * analogVintage * openam_unison::trim(card, 3)) : 0.0f;
-            const float pulseWidth = std::clamp(0.50f + pwmAmt * 0.45f + pwTrim, 0.05f, 0.95f);
+            const float pulseWidth = std::clamp(0.50f + pwmAmt * 0.49f + pwTrim, 0.01f, 0.99f);
 
             const float tmodAmt = std::clamp(std::abs(osc2TmodBase * evalWaveModSrc(osc2TmodSrc) + mod.tmodDep), 0.0f, 1.0f);
             const float tmodTrim = analog ? (0.005f * analogVintage * openam_unison::trim(card, 12)) : 0.0f;
