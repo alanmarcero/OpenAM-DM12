@@ -426,8 +426,10 @@ void drawModMatrixScreen(juce::Graphics &g, juce::Rectangle<float> glass,
         g.drawText(dm12::modDestName(dst), rDst.reduced(1.0f, 0.0f), juce::Justification::centredLeft, false);
 
         const bool invP = highlightCell(rDep, 2);
-        const float midX = rDep.getCentreX();
-        const float barW = (static_cast<float>(dep) / 128.0f) * (rDep.getWidth() * 0.45f);
+        // The bar stays left of a fixed column for the right-aligned depth number ("-128" is about 17 px wide).
+        const auto barArea = rDep.withTrimmedRight(19.0f);
+        const float midX = barArea.getCentreX();
+        const float barW = (static_cast<float>(dep) / 128.0f) * (barArea.getWidth() * 0.45f);
         g.setColour(invP ? kLcdBgTop.withAlpha(0.35f) : kLcdInkMid.withAlpha(0.4f));
         if (barW >= 0.0f) {
             g.fillRect(midX, rDep.getY() + 1.5f, barW, rowH - 3.0f);
