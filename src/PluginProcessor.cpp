@@ -801,6 +801,7 @@ void OpenAmDm12Processor::prepareToPlay(double sampleRate, int samplesPerBlock)
     currentSampleRate_ = (sampleRate > 8000.0 && sampleRate <= 384000.0) ? sampleRate : 48000.0;
     engine_.prepare(currentSampleRate_, samplesPerBlock);
     safetyLimiter_.prepare(currentSampleRate_);
+    prevAuxLookahead_ = false;
     midiOutScratch_.ensureSize(4096);
 
     const auto rt = rtSettingsBuf_.read();
@@ -1275,18 +1276,22 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
 
     // 9. Master Safety Limiter + Standalone Metronome & WAV Recorder tap
     safetyLimiter_.process(mainL, (mainCh >= 2) ? mainR : mainL, numSamples);
-    if (aux1L && aux1R) {
+    // Lookahead delays Main. Aux 1/2 get the same delay, so every bus matches the reported latency.
+    const bool auxLookahead = (effLimMode == suite::SafetyLimiter::Mode::Lookahead);
+    if (auxLookahead && !prevAuxLookahead_) {
+        for (auto &ring : auxDelay_) ring.fill(0.0f);
+    }
+    prevAuxLookahead_ = auxLookahead;
+    float *const auxOut[] = {aux1L, aux1R, aux2L, aux2R};
+    for (size_t c = 0; c < auxDelay_.size(); ++c) {
+        if (auxOut[c] == nullptr) continue;
         for (int i = 0; i < numSamples; ++i) {
-            aux1L[i] = std::clamp(aux1L[i], -1.0f, 1.0f);
-            aux1R[i] = std::clamp(aux1R[i], -1.0f, 1.0f);
+            float x = std::clamp(auxOut[c][i], -1.0f, 1.0f);
+            if (auxLookahead) std::swap(x, auxDelay_[c][static_cast<size_t>((auxDelayPos_ + i) % kAuxDelaySize)]);
+            auxOut[c][i] = x;
         }
     }
-    if (aux2L && aux2R) {
-        for (int i = 0; i < numSamples; ++i) {
-            aux2L[i] = std::clamp(aux2L[i], -1.0f, 1.0f);
-            aux2R[i] = std::clamp(aux2R[i], -1.0f, 1.0f);
-        }
-    }
+    auxDelayPos_ = (auxDelayPos_ + numSamples) % kAuxDelaySize;
 
     auto &bridge = suite::StandaloneAudioBridge::instance();
     bridge.mixMetronomeIfEnabled(mainL, (mainCh >= 2) ? mainR : mainL, numSamples, currentSampleRate_);

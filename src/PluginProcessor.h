@@ -394,6 +394,10 @@ private:
     int midiChannelFilter_ = 0;
     bool mpeEnabled_ = false;
     bool sustainInverted_ = false;
+    static constexpr int kAuxDelaySize = suite::SafetyLimiter::kLookaheadSamples;
+    std::array<std::array<float, kAuxDelaySize>, 4> auxDelay_{};
+    int auxDelayPos_ = 0;
+    bool prevAuxLookahead_ = false;
     bool bypassed_ = false;
     float cpuLoadSmooth_ = 0.0f;
     bool midiOutEnabledAudio_ = true;
