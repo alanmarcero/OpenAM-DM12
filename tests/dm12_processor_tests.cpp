@@ -538,10 +538,10 @@ float play(OpenAmDm12Processor &proc, const Events &events, int block, int len)
     return peak;
 }
 
-// After every note-off: 1 s for the release, then 0.5 s must be silent with no voice active.
+// After every note-off: 3.2 s for the 128-release tail, then 0.5 s must be silent with no voice active.
 void checkSilent(OpenAmDm12Processor &proc, int block, const juce::String &what)
 {
-    play(proc, {}, block, 48000);
+    play(proc, {}, block, 153600);
     const float peak = play(proc, {}, block, 24000);
     const int voices = proc.getTelemetrySnapshot().activeVoiceCount;
     check(peak < 1e-4f && voices == 0, "Stuck note (" + what + ", block " + juce::String(block) + "): peak "
