@@ -1,5 +1,8 @@
 # OpenAM-DM12 changes
 
+## 1.1.7
+- Init Poly uses the hardware Default Program parameter defaults from Appendix 4 of the manual, including OSC 1 Saw and Pulse on, OSC 2 Tone Mod at 125, VCF Envelope Velocity at 105, envelope times and curves at 0/128/255/128, and Voice Drift at 32. Saved sessions and preset banks load unchanged.
+
 ## 1.1.6
 - Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
 
