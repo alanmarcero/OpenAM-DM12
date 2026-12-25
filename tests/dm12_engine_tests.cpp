@@ -578,6 +578,7 @@ void testVariableCurveEnvelopesAndLfos()
         p.set(P_LFO1_DELAY, 40);
         p.set(P_LFO1_SLEW, 40);
         p.set(P_VCF_FREQ, 128);
+        p.set(P_VCF_LFO_SEL, 0);
         p.set(P_VCF_LFO_DEPTH, 160);
         eng.loadProgram(p);
         eng.noteOn(60, 0.9f);
@@ -596,6 +597,8 @@ void testVariableCurveEnvelopesAndLfos()
         p.set(P_ENV1_D, 255);
         p.set(P_ENV1_D_CURVE, 0);
         p.set(P_ENV1_S, 192);
+        p.set(P_ENV1_R, 72);
+        p.set(P_ENV1_R_CURVE, 128);
         p.set(P_PARAM_DRIFT, 0);
         eng.loadProgram(p);
         eng.noteOn(60, 1.0f);
@@ -715,6 +718,7 @@ void testPhase1BugFixesAndPhase2Features()
         p.set(P_OSC2_LEVEL, 0);
         p.set(P_VCF_FREQ, 96);
         p.set(P_VCF_ENV_DEPTH, 0);
+        p.set(P_VCF_LFO_SEL, 0);
         p.set(P_VCF_LFO_DEPTH, 220);
         p.set(P_LFO1_SHAPE, LFO_SH);
         p.set(P_LFO1_RATE, 200);
@@ -1296,6 +1300,7 @@ void testParityAndAnalogRefinements()
         eng.prepare(48000.0, 256);
         auto p = Dm12Program::initProgram();
         p.set(P_OSC1_SAW_EN, 1);
+        p.set(P_OSC1_PULSE_EN, 0);
         p.set(P_OSC2_LEVEL, 0);
         p.set(P_VCF_FREQ, 110);
         p.set(P_VCF_RES, 0);
@@ -1512,6 +1517,7 @@ void testParityAndAnalogRefinements()
             e.setBuiltInSoftClip(false);
             auto dp = Dm12Program::initProgram();
             dp.set(P_OSC1_SAW_EN, 0);
+            dp.set(P_OSC1_PULSE_EN, 0);
             dp.set(P_OSC2_LEVEL, osc2Lvl);
             dp.set(P_VCF_FREQ, 220);
             dp.set(P_VCF_RES, 0);
@@ -1594,6 +1600,7 @@ void testParityAndAnalogRefinements()
         p.set(P_LFO1_KEY_SYNC, 1);
         p.set(P_LFO1_MONO_MODE, 0); // voice LFO fades from 0 on key-on
         p.set(P_VCF_FREQ, 40);
+        p.set(P_VCF_LFO_SEL, 0);
         p.set(P_VCF_LFO_DEPTH, 255);
         p.set(P_VCF_ENV_DEPTH, 0);
         p.set(P_ENV1_A, 0);
@@ -1637,6 +1644,7 @@ void testParityAndAnalogRefinements()
             auto p = Dm12Program::initProgram();
             p.set(P_POLY_MODE, POLY_MONO);
             p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC1_PULSE_EN, 0);
             p.set(P_OSC2_LEVEL, 0);
             p.set(P_VCF_FREQ, 160);
             p.set(P_VCF_ENV_DEPTH, 0);
@@ -1768,6 +1776,7 @@ void testPass1DspFixes()
             eng.setOversamplingFactor(os);
             auto p = Dm12Program::initProgram();
             p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC1_PULSE_EN, 0);
             p.set(P_OSC2_LEVEL, 0);
             p.set(P_VCF_FREQ, 255);
             p.set(P_VCF_RES, 0);
@@ -1861,6 +1870,7 @@ void testPass1DspFixes()
             eng.prepare(48000.0, 256);
             auto p = Dm12Program::initProgram();
             p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC1_PULSE_EN, 0);
             p.set(P_OSC2_LEVEL, 0);
             p.set(P_VCF_FREQ, 255);
             p.set(P_VCF_ENV_DEPTH, 0);
@@ -1930,6 +1940,7 @@ void testPass1DspFixes()
         p.set(P_POLY_MODE, POLY_36);
         p.set(P_LFO1_MONO_MODE, 255);
         p.set(P_LFO2_MONO_MODE, 255);
+        p.set(P_VCF_LFO_SEL, 0);
         p.set(P_VCF_LFO_DEPTH, 128);
         eng.loadProgram(p);
         for (int n = 36; n < 72; ++n) eng.noteOn(n, 0.7f);
@@ -1950,6 +1961,7 @@ void testPass1DspFixes()
             p.set(P_LFO1_MONO_MODE, 0);
             p.set(P_VCF_FREQ, 40);
             p.set(P_VCF_ENV_DEPTH, 0);
+            p.set(P_VCF_LFO_SEL, 0);
             p.set(P_VCF_LFO_DEPTH, lfoDepth);
             p.set(P_ENV1_A, 0);
             p.set(P_ENV1_S, 255);
@@ -1969,6 +1981,7 @@ void testPass1DspFixes()
             eng.prepare(48000.0, 256);
             auto p = Dm12Program::initProgram();
             p.set(P_OSC1_SAW_EN, 1);
+            p.set(P_OSC1_PULSE_EN, 0);
             p.set(P_OSC2_LEVEL, 0);
             p.set(P_VCF_FREQ, 255);
             p.set(P_VCF_ENV_DEPTH, 0);
@@ -2302,6 +2315,7 @@ void testSmoothReleaseTailsScopeAndQuietPresets()
         auto p = Dm12Program::initProgram();
         p.set(P_LFO1_MONO_MODE, 1);
         p.set(P_LFO1_RATE, 140);
+        p.set(P_VCF_LFO_SEL, 0);
         p.set(P_VCF_LFO_DEPTH, 160);
         p.set(P_ENV1_A, 0);
         p.set(P_ENV1_S, 255);
@@ -2511,6 +2525,7 @@ void testHardwareBendBytes(const std::string &path)
     auto p = Dm12Program::initProgram();
     p.set(P_POLY_MODE, POLY_MONO);
     p.set(P_OSC1_SAW_EN, 1);
+    p.set(P_OSC1_PULSE_EN, 0);
     p.set(P_OSC2_LEVEL, 0);
     p.set(P_VCF_FREQ, 160);
     p.set(P_VCF_ENV_DEPTH, 0);
@@ -2549,6 +2564,35 @@ void testHardwareSeqLength(const std::string &path)
     }
 }
 
+void testHardwareDefaultProgram(const std::string &path)
+{
+    if (path.find("DM12_Synth_Wizards") == std::string::npos) {
+        return;
+    }
+    std::ifstream ifs(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const auto bank = parseSyxBank(bytes.data(), bytes.size());
+    const auto it = std::find_if(bank.begin(), bank.end(), [](const Dm12Program &p) { return p.name() == "Default Program"; });
+    check(it != bank.end(), "DM12_Synth_Wizards.syx must include a 'Default Program' slot");
+    if (it == bank.end()) {
+        return;
+    }
+    const auto init = Dm12Program::initProgram();
+    int mismatches = 0;
+    int off = 0;
+    while (off <= P_TRANSPOSE) {
+        const bool synthesisOrMeta = (off <= P_ARP_OCTAVES) || (off >= P_CATEGORY);
+        const bool deliberateDiff = (off == P_OSC2_PITCH) || (off == P_VCA_LEVEL)
+            || (off == P_SEQ_CLOCK) || (off == P_ARP_RATE);
+        if (synthesisOrMeta && !deliberateDiff && init.get(off) != it->get(off)) {
+            ++mismatches;
+        }
+        ++off;
+    }
+    check(mismatches == 0, "Dm12Program::initProgram() must match hardware Default Program ("
+          + std::to_string(mismatches) + " synthesis/meta byte mismatches)");
+}
+
 int main(int argc, char **argv)
 {
     std::cout << "[dm12_engine_tests] Running 36-voice DSP engine verification...\n";
@@ -2568,6 +2612,7 @@ int main(int argc, char **argv)
         testRenderRealSyxBank(argv[i]);
         testHardwareSeqLength(argv[i]);
         testHardwareBendBytes(argv[i]);
+        testHardwareDefaultProgram(argv[i]);
     }
 
     if (gFailures == 0) {

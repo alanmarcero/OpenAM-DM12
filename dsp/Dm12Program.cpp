@@ -141,16 +141,16 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     };
 
     // LFO 1
-    reg(P_LFO1_RATE,      "lfo1_rate",      "LFO1 RATE",      "LFO 1", 0, 255, 80);
+    reg(P_LFO1_RATE,      "lfo1_rate",      "LFO1 RATE",      "LFO 1", 0, 255, 0);
     reg(P_LFO1_DELAY,     "lfo1_delay",     "LFO1 DELAY",     "LFO 1", 0, 255, 0);
-    reg(P_LFO1_SHAPE,     "lfo1_shape",     "LFO1 SHAPE",     "LFO 1", 0, 6,   0);
+    reg(P_LFO1_SHAPE,     "lfo1_shape",     "LFO1 SHAPE",     "LFO 1", 0, 6,   1);
     reg(P_LFO1_KEY_SYNC,  "lfo1_keysync",   "LFO1 KEYSYNC",   "LFO 1", 0, 1,   0);
     reg(P_LFO1_ARP_SYNC,  "lfo1_arpsync",   "LFO1 ARPSYNC",   "LFO 1", 0, 1,   0);
     reg(P_LFO1_MONO_MODE, "lfo1_mono",      "LFO1 PHASE",     "LFO 1", 0, 255, 0);
     reg(P_LFO1_SLEW,      "lfo1_slew",      "LFO1 SLEW",      "LFO 1", 0, 255, 0);
 
     // LFO 2
-    reg(P_LFO2_RATE,      "lfo2_rate",      "LFO2 RATE",      "LFO 2", 0, 255, 64);
+    reg(P_LFO2_RATE,      "lfo2_rate",      "LFO2 RATE",      "LFO 2", 0, 255, 0);
     reg(P_LFO2_DELAY,     "lfo2_delay",     "LFO2 DELAY",     "LFO 2", 0, 255, 0);
     reg(P_LFO2_SHAPE,     "lfo2_shape",     "LFO2 SHAPE",     "LFO 2", 0, 6,   1);
     reg(P_LFO2_KEY_SYNC,  "lfo2_keysync",   "LFO2 KEYSYNC",   "LFO 2", 0, 1,   0);
@@ -163,42 +163,42 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     reg(P_OSC2_RANGE,      "osc2_range",      "OSC2 RANGE",     "OSC", 0, 2,   1);
     reg(P_OSC1_PWM_SRC,    "osc1_pwm_src",    "OSC1 PWM SRC",   "OSC", 0, 5,   0);
     reg(P_OSC2_TMOD_SRC,   "osc2_tmod_src",   "OSC2 TMOD SRC",  "OSC", 0, 5,   0);
-    reg(P_OSC1_PULSE_EN,   "osc1_pulse",      "OSC1 PULSE",     "OSC", 0, 1,   0);
+    reg(P_OSC1_PULSE_EN,   "osc1_pulse",      "OSC1 PULSE",     "OSC", 0, 1,   1);
     reg(P_OSC1_SAW_EN,     "osc1_saw",        "OSC1 SAW",       "OSC", 0, 1,   1);
     reg(P_OSC_SYNC_EN,     "osc_sync",        "OSC SYNC",       "OSC", 0, 1,   0);
     reg(P_OSC1_PMOD_DEPTH, "osc1_pmod_dep",   "OSC1 PMOD",      "OSC", 0, 255, 0);
     reg(P_OSC1_PMOD_SEL,   "osc1_pmod_sel",   "OSC1 PMOD SRC",  "OSC", 0, 6,   0);
     reg(P_OSC1_AFT_PITCH,  "osc1_aft_pitch",  "OSC1 AFT>PM",    "OSC", 0, 255, 0);
-    reg(P_OSC1_MW_PITCH,   "osc1_mw_pitch",   "OSC1 MW>PM",     "OSC", 0, 255, 24);
+    reg(P_OSC1_MW_PITCH,   "osc1_mw_pitch",   "OSC1 MW>PM",     "OSC", 0, 255, 0);
     reg(P_OSC1_PWM_DEPTH,  "osc1_pwm_dep",    "OSC1 PWM",       "OSC", 0, 255, 0);
-    reg(P_OSC2_LEVEL,      "osc2_level",      "OSC2 LEVEL",     "OSC", 0, 255, 160);
+    reg(P_OSC2_LEVEL,      "osc2_level",      "OSC2 LEVEL",     "OSC", 0, 255, 0);
     reg(P_OSC2_PITCH,      "osc2_pitch",      "OSC2 PITCH",     "OSC", 0, 255, 128, false, true);
     reg(P_OSC2_TMOD_DEPTH, "osc2_tmod_dep",   "OSC2 TONE MOD",  "OSC", 0, 255, 0);
     reg(P_OSC2_PMOD_DEPTH, "osc2_pmod_dep",   "OSC2 PMOD",      "OSC", 0, 255, 0);
     reg(P_OSC2_AFT_PITCH,  "osc2_aft_pitch",  "OSC2 AFT>PM",    "OSC", 0, 255, 0);
-    reg(P_OSC2_MW_PITCH,   "osc2_mw_pitch",   "OSC2 MW>PM",     "OSC", 0, 255, 24);
+    reg(P_OSC2_MW_PITCH,   "osc2_mw_pitch",   "OSC2 MW>PM",     "OSC", 0, 255, 0);
     reg(P_OSC2_PMOD_SEL,   "osc2_pmod_sel",   "OSC2 PMOD SRC",  "OSC", 0, 6,   0);
     reg(P_NOISE_LEVEL,     "noise_level",     "NOISE LEVEL",    "OSC", 0, 255, 0);
 
     // Porta & Pitch Bend
     reg(P_PORTA_TIME,     "porta_time",     "PORTAMENTO",     "POLY", 0, 255, 0);
-    reg(P_PORTA_MODE,     "porta_mode",     "PORTA MODE",     "POLY", 0, 13,  0);
+    reg(P_PORTA_MODE,     "porta_mode",     "PORTA MODE",     "POLY", 0, 13,  5);
     reg(P_PBEND_UP,       "pbend_up",       "PBEND UP",       "POLY", -24, 24, 2, true);
     reg(P_PBEND_DOWN,     "pbend_down",     "PBEND DOWN",     "POLY", -24, 24, 2, true);
     reg(P_OSC1_PMOD_MODE, "osc1_pmod_mode", "OSC1 PM MODE",   "OSC",  0, 1,   0);
 
     // VCF & HPF
-    reg(P_VCF_FREQ,       "vcf_freq",       "VCF FREQ",       "VCF", 0, 255, 200);
+    reg(P_VCF_FREQ,       "vcf_freq",       "VCF FREQ",       "VCF", 0, 255, 255);
     reg(P_HPF_FREQ,       "hpf_freq",       "HPF FREQ",       "HPF", 0, 255, 0);
-    reg(P_VCF_RES,        "vcf_res",        "VCF RES",        "VCF", 0, 255, 32);
-    reg(P_VCF_ENV_DEPTH,  "vcf_env",        "VCF ENV",        "VCF", 0, 255, 80);
-    reg(P_VCF_ENV_VEL,    "vcf_env_vel",    "VCF ENV VEL",    "VCF", 0, 255, 64);
+    reg(P_VCF_RES,        "vcf_res",        "VCF RES",        "VCF", 0, 255, 0);
+    reg(P_VCF_ENV_DEPTH,  "vcf_env",        "VCF ENV",        "VCF", 0, 255, 0);
+    reg(P_VCF_ENV_VEL,    "vcf_env_vel",    "VCF ENV VEL",    "VCF", 0, 255, 128);
     reg(P_VCF_PBEND_FREQ, "vcf_pbend",      "VCF PB>FREQ",    "VCF", 0, 255, 0);
     reg(P_VCF_LFO_DEPTH,  "vcf_lfo",        "VCF LFO",        "VCF", 0, 255, 0);
-    reg(P_VCF_LFO_SEL,    "vcf_lfo_sel",    "VCF LFO SEL",    "VCF", 0, 1,   0);
+    reg(P_VCF_LFO_SEL,    "vcf_lfo_sel",    "VCF LFO SEL",    "VCF", 0, 1,   1);
     reg(P_VCF_AFT_LFO,    "vcf_aft_lfo",    "VCF AFT>LFO",    "VCF", 0, 255, 0);
     reg(P_VCF_MW_LFO,     "vcf_mw_lfo",     "VCF MW>LFO",     "VCF", 0, 255, 0);
-    reg(P_VCF_KYBD,       "vcf_kybd",       "VCF KYBD",       "VCF", 0, 255, 128);
+    reg(P_VCF_KYBD,       "vcf_kybd",       "VCF KYBD",       "VCF", 0, 255, 0);
     reg(P_VCF_ENV_POL,    "vcf_env_pol",    "VCF ENV POL",    "VCF", 0, 1,   1);
     reg(P_VCF_2POLE,      "vcf_2pole",      "VCF 2-POLE",     "VCF", 0, 1,   0);
     reg(P_BASS_BOOST,     "bass_boost",     "BASS BOOST",     "HPF", 0, 1,   0);
@@ -209,13 +209,13 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     const char *envN[3]   = {"VCA", "VCF", "MOD"};
     for (int e = 0; e < 3; ++e) {
         const int base = P_ENV1_A + e * 9;
-        const int defA = (e == 0) ? 4 : 8;
-        const int defD = (e == 0) ? 90 : 120;
-        const int defS = (e == 0) ? 210 : 100;
-        const int defR = (e == 0) ? 72 : 90;
+        const int defA = 0;
+        const int defD = 128;
+        const int defS = (e == 0) ? 255 : 128;
+        const int defR = 128;
         const char *sufId[9] = {"_a", "_d", "_s", "_r", "_trig", "_ac", "_dc", "_sc", "_rc"};
         const char *sufNm[9] = {" ATK", " DEC", " SUS", " REL", " TRIG", " A-CRV", " D-CRV", " S-CRV", " R-CRV"};
-        const int defs[9]    = {defA, defD, defS, defR, 0, 128, 128, 128, 128};
+        const int defs[9]    = {defA, defD, defS, defR, 0, 128, 0, 128, 0};
         const int maxs[9]    = {255, 255, 255, 255, 4, 255, 255, 255, 255};
         for (int k = 0; k < 9; ++k) {
             dynamicIds[base + k] = std::string(envTag[e]) + sufId[k];
@@ -228,15 +228,15 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     // VCA & Poly
     reg(P_VCA_LEVEL,      "vca_level",      "VCA LEVEL",      "VCA",  0, 255, 170, false, true);
     reg(P_VCA_ENV_DEPTH,  "vca_env_dep",    "VCA ENV DEP",    "VCA",  0, 255, 255);
-    reg(P_VCA_VEL_SENS,   "vca_vel",        "VCA VELOCITY",   "VCA",  0, 255, 64);
-    reg(P_VCA_PAN_SPREAD, "vca_pan_spread", "PAN SPREAD",     "VCA",  0, 255, 148, false, true);
+    reg(P_VCA_VEL_SENS,   "vca_vel",        "VCA VELOCITY",   "VCA",  0, 255, 128);
+    reg(P_VCA_PAN_SPREAD, "vca_pan_spread", "PAN SPREAD",     "VCA",  0, 255, 128, false, true);
     reg(P_VOICE_PRIORITY, "voice_priority", "VOICE PRIO",     "POLY", 0, 2,   2);
     reg(P_POLY_MODE,      "poly_mode",      "POLYPHONY",      "POLY", 0, 12,  0);
-    reg(P_ENV_TRIG_MODE,  "env_trig_mode",  "ENV TRIG MODE",  "POLY", 0, 3,   1);
-    reg(P_UNISON_DETUNE,  "unison_detune",  "UNISON DETUNE",  "POLY", 0, 255, 36);
-    reg(P_VOICE_DRIFT,    "voice_drift",    "VOICE DRIFT",    "POLY", 0, 255, 18);
-    reg(P_PARAM_DRIFT,    "param_drift",    "PARAM DRIFT",    "POLY", 0, 255, 12);
-    reg(P_DRIFT_RATE,     "drift_rate",     "DRIFT RATE",     "POLY", 0, 255, 64);
+    reg(P_ENV_TRIG_MODE,  "env_trig_mode",  "ENV TRIG MODE",  "POLY", 0, 3,   0);
+    reg(P_UNISON_DETUNE,  "unison_detune",  "UNISON DETUNE",  "POLY", 0, 255, 0);
+    reg(P_VOICE_DRIFT,    "voice_drift",    "VOICE DRIFT",    "POLY", 0, 255, 0);
+    reg(P_PARAM_DRIFT,    "param_drift",    "PARAM DRIFT",    "POLY", 0, 255, 0);
+    reg(P_DRIFT_RATE,     "drift_rate",     "DRIFT RATE",     "POLY", 0, 255, 0);
     reg(P_PORTA_BALANCE,  "porta_balance",  "PORTA BAL",      "POLY", 0, 255, 128, false, true);
     reg(P_OSC_KEY_RESET,  "osc_key_reset",  "OSC KEY RESET",  "POLY", 0, 1,   0);
 
@@ -260,7 +260,7 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     reg(P_SEQ_CLOCK,    "seq_clock",    "SEQ CLOCK",    "SEQ", 0, 19,  10);
     reg(P_SEQ_LENGTH,   "seq_length",   "SEQ LENGTH",   "SEQ", 0, 31,  15);
     reg(P_SEQ_SWING,    "seq_swing",    "SEQ SWING",    "SEQ", 0, 25,  0);
-    reg(P_SEQ_KEY_LOOP, "seq_key_loop", "SEQ MODE",     "SEQ", 0, 2,   0);
+    reg(P_SEQ_KEY_LOOP, "seq_key_loop", "SEQ MODE",     "SEQ", 0, 2,   2);
     reg(P_SEQ_SLEW,     "seq_slew",     "SEQ SLEW",     "SEQ", 0, 255, 0);
     for (int s = 0; s < NUM_SEQ_STEPS; ++s) {
         const int off = P_SEQ_STEP1 + s;
@@ -279,10 +279,10 @@ std::array<ParamMeta, RAW_PROGRAM_SIZE> buildMetaTable()
     reg(P_ARP_HOLD,     "arp_hold",     "ARP HOLD",     "ARP", 0, 1,   0);
     reg(P_ARP_PATTERN,  "arp_pattern",  "ARP PATTERN",  "ARP", 0, 64,  0);
     reg(P_ARP_SWING,    "arp_swing",    "ARP SWING",    "ARP", 0, 25,  0);
-    reg(P_ARP_OCTAVES,  "arp_octaves",  "ARP OCTAVES",  "ARP", 0, 5,   0);
+    reg(P_ARP_OCTAVES,  "arp_octaves",  "ARP OCTAVES",  "ARP", 0, 5,   1);
 
     // Metadata
-    reg(P_CATEGORY,  "category",  "CATEGORY",  "PROG", 0, 16,  5);
+    reg(P_CATEGORY,  "category",  "CATEGORY",  "PROG", 0, 16,  0);
     reg(P_TRANSPOSE, "transpose", "TRANSPOSE", "PROG", 80, 176, 128, false, true);
 
     return t;
