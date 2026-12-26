@@ -42,7 +42,7 @@ public:
             auto *raw = state.getRawParameterValue(ranged->paramID);
             if (raw == nullptr)
                 continue;
-            auto entry = std::make_unique<Entry>(*ranged, *raw);
+            auto entry = std::make_unique<Entry>(*ranged, *raw, this);
             byId_.emplace(ranged->paramID, entry.get());
             byRaw_.emplace(raw, entry.get());
             entries_.push_back(std::move(entry));
@@ -196,6 +196,7 @@ public:
     // Optional Macro assignment hook surfaced in the unified right-click / Alt-click menu.
     std::function<int(const juce::String &paramId)> getAssignedMacroIndex;
     std::function<void(const juce::String &paramId, int macroIndex)> onAssignMacro;
+    std::function<void(const juce::String &paramId, float rawValue)> onParamApplied;
 
     void clearOverride(juce::StringRef id) noexcept
     {
@@ -744,8 +745,8 @@ private:
 
     struct Entry final : juce::AudioProcessorParameter::Listener
     {
-        Entry(juce::RangedAudioParameter &param, const std::atomic<float> &host)
-            : parameter(param), raw(host)
+        Entry(juce::RangedAudioParameter &param, const std::atomic<float> &host, MidiCcMapping *parent = nullptr)
+            : parameter(param), raw(host), owner(parent)
         {
             parameter.addListener(this);
         }
@@ -754,15 +755,20 @@ private:
         void parameterValueChanged(int, float) override { clearOverride(); }
         void parameterGestureChanged(int, bool starting) override
         {
-            if (starting)
-                clearOverride();
+            if (starting && clearOverride() && owner != nullptr && owner->onParamApplied)
+                owner->onParamApplied(parameter.paramID, raw.load(std::memory_order_relaxed));
         }
 
-        void clearOverride() noexcept
+        bool clearOverride() noexcept
         {
             auto previous = binding.load();
-            while (std::isfinite(previous.value)
-                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue})) {}
+            bool hadOverride = false;
+            while (std::isfinite(previous.value)) {
+                hadOverride = true;
+                if (binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue}))
+                    return true;
+            }
+            return hadOverride;
         }
 
         float effectiveValue() const noexcept
@@ -773,6 +779,7 @@ private:
 
         juce::RangedAudioParameter &parameter;
         const std::atomic<float> &raw;
+        MidiCcMapping *owner = nullptr;
         std::atomic<Binding> binding{Binding{}};
         std::atomic<CcRange> range{CcRange{}};
         std::atomic<bool> locked{false};
@@ -781,10 +788,13 @@ private:
 
     void setNormalizedParam(Entry &entry, float norm01)
     {
+        const float clamped = std::clamp(norm01, 0.0f, 1.0f);
         entry.clearOverride();
         entry.parameter.beginChangeGesture();
-        entry.parameter.setValueNotifyingHost(std::clamp(norm01, 0.0f, 1.0f));
+        entry.parameter.setValueNotifyingHost(clamped);
         entry.parameter.endChangeGesture();
+        if (onParamApplied)
+            onParamApplied(entry.parameter.paramID, entry.parameter.convertFrom0to1(clamped));
     }
 
     Entry *find(juce::StringRef id) const noexcept

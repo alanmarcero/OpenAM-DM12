@@ -233,8 +233,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmDm12Processor::createP
                 return juce::String(static_cast<int>(std::lround(v * 100.0f))) + "%";
             })
             .withValueFromStringFunction([](const juce::String &t) {
-                const float f = t.getFloatValue();
-                return std::clamp(t.contains("%") ? f * 0.01f : f, 0.0f, 1.0f);
+                const float f = t.trim().getFloatValue();
+                return std::clamp((t.contains("%") || f > 1.0f) ? f * 0.01f : f, 0.0f, 1.0f);
             });
         grpMacros->addChild(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID{macroIdForIndex(m), 1},
@@ -268,7 +268,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmDm12Processor::createP
                 return (v > 0 ? "+" : "") + juce::String(v) + " Oct";
             })
             .withValueFromStringFunction([](const juce::String &t) {
-                return std::clamp(t.trim().getIntValue(), -2, 2);
+                const auto tr = t.trim();
+                if (tr.equalsIgnoreCase("c") || tr.equalsIgnoreCase("center"))
+                    return 0;
+                return std::clamp(tr.getIntValue(), -2, 2);
             })));
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
@@ -336,6 +339,9 @@ OpenAmDm12Processor::OpenAmDm12Processor()
     };
     midiCc_.onAssignMacro = [this](const juce::String &pid, int macroIdx) {
         assignParamToMacro(pid, macroIdx);
+    };
+    midiCc_.onParamApplied = [this](const juce::String &pid, float rawVal) {
+        parameterChanged(pid, rawVal);
     };
 
     // Default QWERTY capture: ON in Standalone, OFF in plugin formats (never steal DAW shortcuts)
@@ -2882,7 +2888,8 @@ bool OpenAmDm12Processor::exportCurrentBankZip(const juce::File &destFile, juce:
 {
     const auto tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openam_dm12_zip_exp");
     tmpDir.createDirectory();
-    const auto syxFile = tmpDir.getChildFile(juce::File::createLegalFileName(getBankName(getCurrentBankIndex())) + ".syx");
+    const auto stem = suite::WavDragButton::sanitizeStem(getBankName(getCurrentBankIndex()), "DM12_Bank");
+    const auto syxFile = tmpDir.getChildFile(stem + ".syx");
     if (!exportCurrentBankSyx(syxFile, statusMsg)) {
         return false;
     }

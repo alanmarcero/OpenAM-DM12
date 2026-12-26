@@ -437,18 +437,24 @@ OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
         auto s = processor_.getExtendedSettings();
         s.rt.limiterMode = std::clamp(mode, 0, 3);
         processor_.applyExtendedSettings(s);
+        if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())
+            settingsOverlay_->setSettings(s);
     };
     tbCb.onMasterLockToggled = [this](bool locked) {
         processor_.midiCc().setLocked(OpenAmDm12Processor::kMasterVolId, locked);
         auto s = processor_.getExtendedSettings();
         s.rt.lockMasterSection = locked;
         processor_.applyExtendedSettings(s);
+        if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())
+            settingsOverlay_->setSettings(s);
     };
     tbCb.onToggleMacros = [this]() {
         auto s = processor_.getExtendedSettings();
         s.macroStripVisible = !s.macroStripVisible;
         processor_.applyExtendedSettings(s);
         applyUiSettings(s, true);
+        if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())
+            settingsOverlay_->setSettings(s);
     };
     tbCb.onZoomSelected = [this](float sc) { applyZoomScalePreset(sc); };
     tbCb.onToggleKeyboard = [this]() {
@@ -456,8 +462,10 @@ OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
         s.keyboardVisible = !s.keyboardVisible;
         processor_.applyExtendedSettings(s);
         applyUiSettings(s, true);
+        if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())
+            settingsOverlay_->setSettings(s);
     };
-    tbCb.onOpenSettings = [this]() { openSettingsOverlay(); };
+    tbCb.onOpenSettings = [this]() { setSettingsDialogVisible(!isSettingsDialogVisible()); };
     tbCb.onRenderWav = [this]() { return processor_.renderPreviewWavFile(); };
     tbCb.onRenderMidi = [this]() { return processor_.renderPatternMidiFile(); };
 
@@ -1437,6 +1445,7 @@ void OpenAmDm12Editor::openSettingsOverlay()
         processor_.triggerAutoAudition(false);
         browserOverlay_->setVisible(false);
     }
+    const bool wasExisting = (settingsOverlay_ != nullptr);
     if (settingsOverlay_ == nullptr) {
         suite::ExtendedSettingsDialog::Callbacks cb;
         cb.onSettingsChanged = [this](const suite::ExtendedSettings &s) {
@@ -1497,6 +1506,9 @@ void OpenAmDm12Editor::openSettingsOverlay()
         addChildComponent(*settingsOverlay_);
     }
 
+    if (wasExisting) {
+        settingsOverlay_->setSettings(processor_.getExtendedSettings());
+    }
     const auto th = suite::ToolbarTheme::forTheme(uiTheme_, dm12BrandAccent(uiTheme_));
     settingsOverlay_->setTheme(th);
     settingsOverlay_->refreshLiveStatus();
@@ -1534,9 +1546,10 @@ void OpenAmDm12Editor::launchExportFileChooser(bool fullBank, bool asZip)
 {
     const auto prog = processor_.getCurrentProgramCopy();
     const juce::String ext = asZip ? ".zip" : ".syx";
-    const juce::String defaultName = fullBank
-        ? (processor_.getBankName(processor_.getCurrentBankIndex()) + ext)
-        : (juce::String(prog.name()).replaceCharacters("/\\:*?\"<>|", "_________") + ".syx");
+    const juce::String stem = fullBank
+        ? suite::WavDragButton::sanitizeStem(processor_.getBankName(processor_.getCurrentBankIndex()), "DM12_Bank")
+        : suite::WavDragButton::sanitizeStem(juce::String(prog.name()), "DM12_Patch");
+    const juce::String defaultName = stem + ext;
 
     activeChooser_ = std::make_unique<juce::FileChooser>(
         asZip ? "Export DeepMind 12 Bank (.zip)"
@@ -2852,6 +2865,10 @@ bool OpenAmDm12Editor::keyPressed(const juce::KeyPress &key)
             return true;
         }
         if (browserOverlay_ != nullptr && browserOverlay_->isVisible()) {
+            if (browserOverlay_->searchText().isNotEmpty()) {
+                browserOverlay_->setSearchText({});
+                return true;
+            }
             processor_.triggerAutoAudition(false);
             browserOverlay_->setVisible(false);
             return true;

@@ -91,7 +91,7 @@ public:
             filter_.searchText = searchBox_.getText();
             refreshFilteredList();
         };
-        searchBox_.onEscapeKey = [this]() { closeBrowser(); };
+        searchBox_.onEscapeKey = [this]() { handleEscapeAction(); };
         addAndMakeVisible(searchBox_);
 
         catBox_.setTitle("Category Filter");
@@ -388,11 +388,29 @@ public:
         searchBox_.grabKeyboardFocus();
     }
 
+    juce::String searchText() const { return searchBox_.getText(); }
+
+    void setSearchText(const juce::String &text)
+    {
+        searchBox_.setText(text, false);
+        filter_.searchText = text;
+        refreshFilteredList();
+    }
+
+    bool handleEscapeAction()
+    {
+        if (searchBox_.getText().isNotEmpty()) {
+            setSearchText({});
+            return true;
+        }
+        closeBrowser();
+        return true;
+    }
+
     bool keyPressed(const juce::KeyPress &key) override
     {
         if (key == juce::KeyPress::escapeKey) {
-            closeBrowser();
-            return true;
+            return handleEscapeAction();
         }
         if (auto *focused = juce::Component::getCurrentlyFocusedComponent()) {
             if (dynamic_cast<juce::TextEditor *>(focused) != nullptr)
@@ -458,6 +476,18 @@ public:
             g.drawText("Drop .syx / .zip banks anywhere", 380, 10, std::max(0, getWidth() - 470), 20,
                        juce::Justification::centredRight, true);
         }
+    }
+
+    void paintOverChildren(juce::Graphics &g) override
+    {
+        if (!filtered_.empty() || patchList_.getBounds().isEmpty())
+            return;
+        g.setColour(theme_.muted);
+        g.setFont(juce::FontOptions(12.5f));
+        const juce::String hint = searchBox_.getText().isNotEmpty()
+            ? "No matching patches — press Esc to clear search"
+            : "No patches match active filters";
+        g.drawText(hint, patchList_.getBounds().reduced(16), juce::Justification::centred, true);
     }
 
     void resized() override

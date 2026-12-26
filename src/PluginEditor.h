@@ -40,6 +40,8 @@ public:
     bool isPresetBrowserVisible() const noexcept;
     void setSettingsDialogVisible(bool visible);
     bool isSettingsDialogVisible() const noexcept;
+    suite::PatchBrowserComponent *browserForTesting() noexcept { return browserOverlay_.get(); }
+    suite::ExtendedSettingsDialog *settingsForTesting() noexcept { return settingsOverlay_.get(); }
     void setKeyboardVisibleForTesting(bool visible);
     bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
     void setEnvCurvesModeForTesting(bool curves);

@@ -654,6 +654,17 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         return true;
     }
 
+    const bool isModDepth = (offset >= P_MOD1_SRC && offset <= P_MOD8_DEP)
+                            && ((offset - P_MOD1_SRC) % 3 == 2);
+    const bool isBipolarParam = isModDepth
+        || offset == P_VCA_PAN_SPREAD || offset == P_PORTA_BALANCE || offset == P_TRANSPOSE
+        || offset == P_OSC2_PITCH || offset == P_PBEND_UP || offset == P_PBEND_DOWN
+        || (offset >= P_SEQ_STEP1 && offset <= P_SEQ_STEP32);
+    if (isBipolarParam && (low == "c" || low == "center")) {
+        outValue = m.isSignedInt8 ? 0 : 128;
+        return true;
+    }
+
     const std::string numStr = (low.rfind("+/-", 0) == 0) ? low.substr(3) : low;
     char *endPtr = nullptr;
     const double parsed = std::strtod(numStr.c_str(), &endPtr);
@@ -661,12 +672,10 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         return false;
     }
 
-    if (offset == P_ARP_RATE && low.find("bpm") != std::string::npos) {
+    if (offset == P_ARP_RATE) {
         outValue = std::clamp(static_cast<int>(std::lround(parsed)) - 20, m.minVal, m.maxVal);
         return true;
     }
-    const bool isModDepth = (offset >= P_MOD1_SRC && offset <= P_MOD8_DEP)
-                            && ((offset - P_MOD1_SRC) % 3 == 2);
     if (isModDepth || offset == P_VCA_PAN_SPREAD || offset == P_PORTA_BALANCE || offset == P_TRANSPOSE) {
         outValue = std::clamp(static_cast<int>(std::lround(parsed)) + 128, m.minVal, m.maxVal);
         return true;
@@ -685,13 +694,20 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
         return true;
     }
-    if (offset == P_UNISON_DETUNE && (low.find('c') != std::string::npos || low.rfind("+/-", 0) == 0)) {
+    if (offset == P_UNISON_DETUNE) {
         const double raw = (parsed / 50.0) * 255.0;
         outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
         return true;
     }
-    if ((offset == P_SEQ_SWING || offset == P_ARP_SWING) && low.find('%') != std::string::npos) {
-        outValue = std::clamp(static_cast<int>(std::lround(parsed)) - 50, m.minVal, m.maxVal);
+    if (offset == P_SEQ_SWING || offset == P_ARP_SWING) {
+        const int iv = static_cast<int>(std::lround(parsed));
+        const int adj = (low.find('%') != std::string::npos || iv >= 50) ? (iv - 50) : iv;
+        outValue = std::clamp(adj, m.minVal, m.maxVal);
+        return true;
+    }
+    if (offset == P_SEQ_LENGTH || offset == P_ARP_OCTAVES) {
+        const int iv = static_cast<int>(std::lround(parsed));
+        outValue = std::clamp(iv >= 1 ? (iv - 1) : 0, m.minVal, m.maxVal);
         return true;
     }
 

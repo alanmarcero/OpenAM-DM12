@@ -69,13 +69,27 @@ public:
         addAndMakeVisible(closeBtn_);
 
         tabs_.setTabBarDepth(28);
-        tabs_.addTab("Audio / MIDI", juce::Colour(0xff1e222a), buildAudioMidiTab(), true);
-        tabs_.addTab("Engine / Quality", juce::Colour(0xff1e222a), buildEngineQualityTab(), true);
-        tabs_.addTab("Expression / Tuning", juce::Colour(0xff1e222a), buildExpressionTuningTab(), true);
-        tabs_.addTab("MIDI Learn & Macros", juce::Colour(0xff1e222a), buildLearnMacrosTab(), true);
-        tabs_.addTab("Interface", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
-        tabs_.addTab("Guide", juce::Colour(0xff1e222a), buildGuideTab(), true);
+        rebuildTabs();
         addAndMakeVisible(tabs_);
+    }
+
+    const ExtendedSettings &currentSettings() const noexcept { return settings_; }
+
+    void setSettings(const ExtendedSettings &s)
+    {
+        const int curTab = std::max(0, tabs_.getCurrentTabIndex());
+        settings_ = s;
+        pdcReadoutLabel_ = nullptr;
+        ccTableList_ = nullptr;
+        ccMinSlider_ = nullptr;
+        ccMaxSlider_ = nullptr;
+        ccCurveSlider_ = nullptr;
+        ccInvertBtn_ = nullptr;
+        tabs_.clearTabs();
+        rebuildTabs();
+        tabs_.setCurrentTabIndex(std::min(curTab, tabs_.getNumTabs() - 1), false);
+        refreshLiveStatus();
+        repaint();
     }
 
     void setTheme(const ToolbarTheme &t)
@@ -164,6 +178,16 @@ private:
         refreshLiveStatus();
     }
 
+    void rebuildTabs()
+    {
+        tabs_.addTab("Audio / MIDI", juce::Colour(0xff1e222a), buildAudioMidiTab(), true);
+        tabs_.addTab("Engine / Quality", juce::Colour(0xff1e222a), buildEngineQualityTab(), true);
+        tabs_.addTab("Expression / Tuning", juce::Colour(0xff1e222a), buildExpressionTuningTab(), true);
+        tabs_.addTab("MIDI Learn & Macros", juce::Colour(0xff1e222a), buildLearnMacrosTab(), true);
+        tabs_.addTab("Interface", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
+        tabs_.addTab("Guide", juce::Colour(0xff1e222a), buildGuideTab(), true);
+    }
+
     struct CcTableModel final : public juce::ListBoxModel
     {
         ExtendedSettingsDialog *owner = nullptr;
@@ -237,7 +261,7 @@ private:
         auto addToggle = [&](const juce::String &label, bool val, std::function<void(bool)> fn) {
             auto *tb = new NoMenuButton<juce::ToggleButton>(label);
             tb->setToggleState(val, juce::dontSendNotification);
-            tb->setBounds(12, y, 315, 22);
+            tb->setBounds(12, y, 334, 22);
             tb->onClick = [tb, fn = std::move(fn)]() { fn(tb->getToggleState()); };
             page->addAndMakeVisible(tb);
             y += 26;
@@ -249,7 +273,7 @@ private:
                   [this](bool v) { settings_.rt.sustainInverted = v; emitChange(); });
         addToggle("Enable MIDI Out (Keybed / Arp / Chord / CC)", settings_.rt.midiOutEnabled,
                   [this](bool v) { settings_.rt.midiOutEnabled = v; emitChange(); });
-        addToggle("Enable 14-Bit DeepMind NRPN Input (CC 99/98/6/38)", settings_.rt.nrpnEnabled,
+        addToggle("Enable 14-Bit DeepMind NRPN Input", settings_.rt.nrpnEnabled,
                   [this](bool v) { settings_.rt.nrpnEnabled = v; emitChange(); });
 
         auto *pbLbl = new juce::Label({}, "Pitch Bend Override (0=Patch):");
@@ -349,7 +373,7 @@ private:
 
         auto *zl = new NoMenuButton<juce::ToggleButton>("Zero-Latency Mode (forces 1x oversampling & 0-sample limiter)");
         zl->setToggleState(settings_.rt.zeroLatencyMode, juce::dontSendNotification);
-        zl->setBounds(12, y, 440, 22);
+        zl->setBounds(12, y, 540, 22);
         zl->onClick = [this, zl]() {
             settings_.rt.zeroLatencyMode = zl->getToggleState();
             if (settings_.rt.zeroLatencyMode
@@ -458,7 +482,7 @@ private:
 
         auto *mpeOn = new NoMenuButton<juce::ToggleButton>("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
         mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
-        mpeOn->setBounds(12, y, 355, 22);
+        mpeOn->setBounds(12, y, 376, 22);
         mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
         page->addAndMakeVisible(mpeOn);
         y += 26;
@@ -564,8 +588,8 @@ private:
         auto *page = new juce::Component();
 
         // Left: Editable CC Mapping Table + Range/Invert/Curve + Profiles + Badges
-        auto *ccHdr = new juce::Label({}, "Active MIDI CC Mappings (Right-click any control for Wiggle Learn):");
-        ccHdr->setBounds(12, 8, 350, 20);
+        auto *ccHdr = new juce::Label({}, "Active MIDI CC Mappings (Right-click control for Learn):");
+        ccHdr->setBounds(12, 8, 358, 20);
         page->addAndMakeVisible(ccHdr);
 
         ccModel_.owner = this;
@@ -647,7 +671,7 @@ private:
 
         auto *badgeToggle = new NoMenuButton<juce::ToggleButton>("Show CC Badges on Mapped Front-Panel Controls");
         badgeToggle->setToggleState(settings_.ccBadgesEnabled, juce::dontSendNotification);
-        badgeToggle->setBounds(12, 220, 340, 22);
+        badgeToggle->setBounds(12, 220, 358, 22);
         badgeToggle->onClick = [this, badgeToggle]() {
             settings_.ccBadgesEnabled = badgeToggle->getToggleState();
             emitChange();
@@ -813,7 +837,7 @@ private:
         auto addToggle = [&](const juce::String &txt, bool val, std::function<void(bool)> fn) {
             auto *tb = new NoMenuButton<juce::ToggleButton>(txt);
             tb->setToggleState(val, juce::dontSendNotification);
-            tb->setBounds(12, y, 360, 22);
+            tb->setBounds(12, y, 520, 22);
             tb->onClick = [tb, fn = std::move(fn)]() { fn(tb->getToggleState()); };
             page->addAndMakeVisible(tb);
             y += 26;

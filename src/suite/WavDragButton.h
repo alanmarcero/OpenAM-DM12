@@ -54,10 +54,18 @@ public:
         juce::TextButton::mouseUp(e);
     }
 
+    static juce::String sanitizeStem(const juce::String &baseName, const char *fallback)
+    {
+        auto clean = juce::File::createLegalFileName(baseName.trim()).trimCharactersAtStart(" .").trimCharactersAtEnd(" .");
+        if (clean.length() > 64)
+            clean = clean.substring(0, 64).trimCharactersAtEnd(" .");
+        return clean.isEmpty() ? juce::String(fallback) : clean;
+    }
+
     // Helper: writes stereo float buffer to a temporary 24-bit WAV file.
     static juce::File writeTempWav(const juce::String &baseName, const juce::AudioBuffer<float> &buf, double sampleRate)
     {
-        const auto clean = juce::File::createLegalFileName(baseName.trim().isEmpty() ? "OpenAM_Clip" : baseName.trim());
+        const auto clean = sanitizeStem(baseName, "OpenAM_Clip");
         const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
         dir.createDirectory();
         const auto file = dir.getChildFile(clean + ".wav");
@@ -131,7 +139,7 @@ public:
     static juce::File writeTempMidi(const juce::String &baseName, const juce::MidiMessageSequence &seq,
                                     double bpm = 120.0, short ticksPerQuarter = 480)
     {
-        const auto clean = juce::File::createLegalFileName(baseName.trim().isEmpty() ? "OpenAM_Pattern" : baseName.trim());
+        const auto clean = WavDragButton::sanitizeStem(baseName, "OpenAM_Pattern");
         const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
         dir.createDirectory();
         const auto file = dir.getChildFile(clean + ".mid");

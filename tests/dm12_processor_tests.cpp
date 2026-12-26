@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-DM12) */
+#include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "suite/SuiteToolbar.h"
 
@@ -940,6 +941,187 @@ void testDragExportsReplaceFiles()
     recFile.deleteFile();
 }
 
+void testWave3ParamRoundTripCcResetSettingsAndStress(const juce::File &tmpDir)
+{
+    auto proc = std::make_unique<OpenAmDm12Processor>();
+    proc->setUserBanksFolderForTesting(tmpDir.getChildFile("Wave3Banks"));
+    proc->prepareToPlay(48000.0, 256);
+    auto &cc = proc->midiCc();
+
+    // 1. Exhaustive getValueForText(getText(norm)) across 100% of parameters (min, default, mid, zero/unity, max)
+    int roundTripFails = 0;
+    juce::String firstFail;
+    for (auto *p : proc->getParameters()) {
+        auto *rp = dynamic_cast<juce::RangedAudioParameter *>(p);
+        if (rp == nullptr) continue;
+        const float zeroNorm = std::clamp(rp->getValueForText("0"), 0.0f, 1.0f);
+        const float norms[5] = {0.0f, rp->getDefaultValue(), 0.5f, zeroNorm, 1.0f};
+        const bool isInt = dynamic_cast<juce::AudioParameterInt *>(p) != nullptr;
+        const float maxDelta = isInt ? 2.0f : 0.015f;
+        for (float n : norms) {
+            const auto txt = rp->getText(n, 64);
+            const float backNorm = std::clamp(rp->getValueForText(txt), 0.0f, 1.0f);
+            const float origVal = rp->convertFrom0to1(n);
+            const float backVal = rp->convertFrom0to1(backNorm);
+            if (rp->getText(backNorm, 64) != txt && std::abs(backVal - origVal) > maxDelta) {
+                if (roundTripFails++ == 0) {
+                    firstFail = rp->paramID + " '" + txt + "' (" + juce::String(origVal) + " vs " + juce::String(backVal) + ")";
+                }
+            }
+        }
+    }
+    check(roundTripFails == 0, "All OpenAM-DM12 parameters round-trip formatted text cleanly (" + firstFail + ")");
+
+    // Bare unitless text entry ("0", "-6", "+12", "50", "C", "120")
+    check(cc.applyTextValue("vca_level", "0") && std::abs(static_cast<int>(proc->getRawParam(dm12::P_VCA_LEVEL)) - 170) <= 1,
+          "Bare '0' sets vca_level to 0.0 dB unity (raw 170), never -12.0 dB");
+    check(cc.applyTextValue("vca_level", "-6") && std::abs(static_cast<int>(proc->getRawParam(dm12::P_VCA_LEVEL)) - 85) <= 1,
+          "Bare '-6' sets vca_level to -6.0 dB (raw 85)");
+    check(cc.applyTextValue("osc2_pitch", "0") && proc->getRawParam(dm12::P_OSC2_PITCH) == 128,
+          "Bare '0' sets bipolar osc2_pitch to 0.0 st (raw 128)");
+    check(cc.applyTextValue("osc2_pitch", "+12") && proc->getRawParam(dm12::P_OSC2_PITCH) == 255,
+          "Bare '+12' sets bipolar osc2_pitch to +12.0 st (raw 255)");
+    check(cc.applyTextValue("osc2_pitch", "C") && proc->getRawParam(dm12::P_OSC2_PITCH) == 128,
+          "Bare 'C' sets bipolar osc2_pitch to center 0.0 st");
+    check(cc.applyTextValue("mod1_dep", "-6") && proc->getRawParam(dm12::P_MOD1_DEP) == 122,
+          "Bare '-6' sets bipolar mod1_dep to -6 (raw 122)");
+    check(cc.applyTextValue("mod1_dep", "C") && proc->getRawParam(dm12::P_MOD1_DEP) == 128,
+          "Bare 'C' sets bipolar mod1_dep to center 0 (raw 128)");
+    check(cc.applyTextValue("vca_pan_spread", "C") && proc->getRawParam(dm12::P_VCA_PAN_SPREAD) == 128,
+          "Bare 'C' sets vca_pan_spread to center 0");
+    check(cc.applyTextValue("octave_shift", "C") && proc->getOctaveShift() == 0,
+          "Bare 'C' sets octave_shift to 0 Oct");
+    check(cc.applyTextValue("arp_rate", "120") && proc->getRawParam(dm12::P_ARP_RATE) == 100,
+          "Bare '120' sets arp_rate to 120 BPM (raw 100)");
+    check(cc.applyTextValue("seq_swing", "50") && proc->getRawParam(dm12::P_SEQ_SWING) == 0,
+          "Bare '50' sets seq_swing to 50% flat swing (raw 0)");
+    check(cc.applyTextValue("unison_detune", "25") && std::abs(static_cast<int>(proc->getRawParam(dm12::P_UNISON_DETUNE)) - 128) <= 1,
+          "Bare '25' sets unison_detune to +/-25.0 cents (raw ~128)");
+    check(cc.applyTextValue("seq_length", "16") && proc->getRawParam(dm12::P_SEQ_LENGTH) == 15,
+          "Bare '16' sets seq_length to 16 steps (raw 15)");
+    check(cc.applyTextValue("arp_octaves", "2") && proc->getRawParam(dm12::P_ARP_OCTAVES) == 1,
+          "Bare '2' sets arp_octaves to 2 Oct (raw 1)");
+    check(cc.applyTextValue("macro_1", "50") && std::abs(proc->getMacroValue(0) - 0.50f) < 0.01f,
+          "Bare '50' sets macro_1 to 50% (0.50)");
+    check(cc.applyTextValue("master_volume", "50") && std::abs(proc->getMasterVolume() - 0.50f) < 0.01f,
+          "Bare '50' sets master_volume to 50% (0.50)");
+
+    // 2. "Reset to Default" & double-click setRawParamFromUi clear active MIDI CC override even when APVTS is ALREADY at default!
+    {
+        const uint8_t defCut = static_cast<uint8_t>(dm12::paramMeta(dm12::P_VCF_FREQ).defaultVal);
+        proc->setRawParamFromUi(dm12::P_VCF_FREQ, defCut);
+        cc.assignCc("vcf_freq", 74);
+        juce::AudioBuffer<float> buf(2, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 74, 20), 0);
+        proc->processBlock(buf, midi);
+        check(proc->getRawParam(dm12::P_VCF_FREQ) != defCut, "CC 74 overrides vcf_freq away from default");
+        check(cc.resetParamToDefault("vcf_freq") && proc->getRawParam(dm12::P_VCF_FREQ) == defCut,
+              "Reset to Default clears active MIDI CC override even when APVTS vcf_freq was already at default");
+
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 74, 15), 0);
+        proc->processBlock(buf, midi);
+        check(proc->getRawParam(dm12::P_VCF_FREQ) != defCut, "CC 74 overrides vcf_freq again");
+        proc->setRawParamFromUi(dm12::P_VCF_FREQ, defCut);
+        check(proc->getRawParam(dm12::P_VCF_FREQ) == defCut,
+              "Double-click / setRawParamFromUi to default clears active MIDI CC override when APVTS was already at default");
+        cc.assignCc("vcf_freq", -1);
+    }
+
+    // 3. ExtendedSettingsDialog reopen sync + Interface tab label fit + Patch Browser 0-results & Esc clear
+    auto ed = std::make_unique<OpenAmDm12Editor>(*proc);
+    ed->setSettingsDialogVisible(true);
+    check(ed->isSettingsDialogVisible() && ed->settingsForTesting() != nullptr, "Settings dialog opens");
+    ed->setSettingsDialogVisible(false);
+    {
+        auto modS = proc->getExtendedSettings();
+        modS.rt.limiterMode = 3;
+        modS.macroStripVisible = true;
+        modS.keyboardVisible = false;
+        modS.hoverBarEnabled = false;
+        proc->applyExtendedSettings(modS, false);
+    }
+    ed->setSettingsDialogVisible(true);
+    const auto &reopened = ed->settingsForTesting()->currentSettings();
+    check(reopened.rt.limiterMode == 3 && reopened.macroStripVisible && !reopened.keyboardVisible && !reopened.hoverBarEnabled,
+          "Reopening ExtendedSettingsDialog refreshes live settings changed while hidden");
+    ed->setSettingsDialogVisible(false);
+
+    // Patch Browser 0-results search + first Esc clears search, second Esc closes browser
+    ed->setPresetBrowserVisible(true);
+    auto *browser = ed->browserForTesting();
+    check(browser != nullptr && !browser->filteredPatches().empty(), "Patch Browser opens with populated list");
+    if (browser != nullptr) {
+        const size_t fullN = browser->filteredPatches().size();
+        browser->setSearchText("zzzz_nonexistent_dm12_patch_999");
+        check(browser->filteredPatches().empty(), "Unmatched search yields 0 results cleanly");
+        (void)ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        check(ed->isPresetBrowserVisible() && browser->searchText().isEmpty() && browser->filteredPatches().size() == fullN,
+              "First Escape clears search box and restores full patch list");
+        (void)ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        check(!ed->isPresetBrowserVisible(), "Second Escape with empty search closes Patch Browser");
+    }
+
+    // 4. Adversarial filenames ("   ", 64-char, punctuation-only) in WavDragButton / MidiDragButton / user banks / zip export
+    {
+        juce::AudioBuffer<float> clip(2, 512);
+        clip.clear();
+        juce::MidiMessageSequence seq;
+        seq.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0.0);
+        seq.addEvent(juce::MidiMessage::noteOff(1, 60), 240.0);
+        const char *advNames[4] = {
+            "   ",
+            ": * ? / \\ \" < > | ...",
+            "Lead / Bass : * ? \"A>B\"",
+            "VeryLongPatchName_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_EXTRA"
+        };
+        for (const char *nm : advNames) {
+            const auto wf = suite::WavDragButton::writeTempWav(nm, clip, 48000.0);
+            const auto mf = suite::MidiDragButton::writeTempMidi(nm, seq);
+            check(wf.existsAsFile() && wf.getSize() > 44 && wf.getFileNameWithoutExtension().isNotEmpty(),
+                  "WavDragButton sanitizes adversarial stem '" + juce::String(nm) + "'");
+            check(mf.existsAsFile() && mf.getSize() > 14 && mf.getFileNameWithoutExtension().isNotEmpty(),
+                  "MidiDragButton sanitizes adversarial stem '" + juce::String(nm) + "'");
+            wf.deleteFile();
+            mf.deleteFile();
+        }
+        juce::String msg;
+        check(proc->createUserBank("Lead / Bass : * ? \"A>B\"", msg), "createUserBank sanitizes punctuation-heavy bank name");
+        const auto zipOut = tmpDir.getChildFile("adv_export.zip");
+        check(proc->exportCurrentBankZip(zipOut, msg) && zipOut.existsAsFile() && zipOut.getSize() > 32,
+              "exportCurrentBankZip succeeds cleanly");
+        zipOut.deleteFile();
+    }
+
+    // 5. Rapid resize + LCD views + MacroStrip/KB toggles + overlays + concurrent processBlock / MIDI CC stress
+    {
+        const float scales[5] = {0.65f, 0.75f, 1.00f, 1.25f, 1.50f};
+        const dm12ui::LcdPage pages[5] = {
+            dm12ui::LcdPage::Prog, dm12ui::LcdPage::ModMatrix, dm12ui::LcdPage::CtrlSeq,
+            dm12ui::LcdPage::FxBypassed, dm12ui::LcdPage::Global
+        };
+        juce::AudioBuffer<float> audio(2, 128);
+        for (int iter = 0; iter < 10; ++iter) {
+            ed->setKeyboardVisibleForTesting((iter % 2) == 0);
+            ed->applyZoomScalePreset(scales[static_cast<size_t>(iter % 5)]);
+            ed->setLcdPageForTesting(pages[static_cast<size_t>(iter % 5)]);
+            ed->setPresetBrowserVisible((iter % 4) == 1);
+            ed->setSettingsDialogVisible((iter % 4) == 2);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 48 + (iter % 12), juce::uint8(96)), 0);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1, 74, (iter * 23) & 127), 32);
+            midi.addEvent(juce::MidiMessage::noteOff(1, 48 + (iter % 12)), 96);
+            proc->processBlock(audio, midi);
+        }
+        ed->setPresetBrowserVisible(false);
+        ed->setSettingsDialogVisible(false);
+        proc->uiPanic();
+        juce::MidiBuffer emptyMidi;
+        proc->processBlock(audio, emptyMidi);
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -961,6 +1143,7 @@ int main()
     testUnisonAndBankStepping(tmpDir);
     testTailLength(tmpDir);
     testDragExportsReplaceFiles();
+    testWave3ParamRoundTripCcResetSettingsAndStress(tmpDir);
 
     tmpDir.deleteRecursively();
 
