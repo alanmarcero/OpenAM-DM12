@@ -1818,9 +1818,6 @@ int OpenAmDm12Processor::getAnalogUnisonModel() const noexcept
 
 void OpenAmDm12Processor::setUnisonActiveFromUi(bool active)
 {
-    if (midiCc_.isLocked(dm12::paramMeta(dm12::P_POLY_MODE).id)) {
-        return;
-    }
     const int voices = getUnisonVoices();
     const bool poly = isUnisonPoly();
     updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
@@ -1843,9 +1840,6 @@ void OpenAmDm12Processor::setUnisonActiveFromUi(bool active)
 
 void OpenAmDm12Processor::setUnisonPolyFromUi(bool poly)
 {
-    if (midiCc_.isLocked(kUnisonPolyId)) {
-        return;
-    }
     updatingPolyFromUnisonUi_.store(true, std::memory_order_relaxed);
     if (auto *p = apvts_.getParameter(kUnisonPolyId)) {
         p->beginChangeGesture();
@@ -1870,9 +1864,6 @@ void OpenAmDm12Processor::setUnisonPolyFromUi(bool poly)
 void OpenAmDm12Processor::beginUnisonVoicesGesture()
 {
     endUnisonVoicesGesture();
-    if (midiCc_.isLocked(kUnisonVoicesId)) {
-        return;
-    }
     if (compareActive_.load(std::memory_order_relaxed)) {
         setCompareActive(false);
     }
@@ -1884,9 +1875,6 @@ void OpenAmDm12Processor::beginUnisonVoicesGesture()
 
 void OpenAmDm12Processor::setUnisonVoicesDuringGesture(int voices)
 {
-    if (midiCc_.isLocked(kUnisonVoicesId)) {
-        return;
-    }
     const int clamped = std::clamp(voices, 2, 24);
     if (activeUnisonVoicesGesture_) {
         if (auto *p = apvts_.getParameter(kUnisonVoicesId)) {
@@ -1917,9 +1905,6 @@ void OpenAmDm12Processor::endUnisonVoicesGesture()
 
 void OpenAmDm12Processor::setUnisonVoicesFromUi(int voices)
 {
-    if (midiCc_.isLocked(kUnisonVoicesId)) {
-        return;
-    }
     const int clamped = std::clamp(voices, 2, 24);
     if (auto *p = apvts_.getParameter(kUnisonVoicesId)) {
         p->beginChangeGesture();

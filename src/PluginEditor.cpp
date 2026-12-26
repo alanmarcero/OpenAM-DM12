@@ -117,6 +117,16 @@ public:
         setDescription("Drag macros to modulate up to 4 targets each; right-click or Alt-click for Lock and MIDI CC Learn");
     }
 
+    ~MacroStripComponent() override
+    {
+        if (dragging_ >= 0) {
+            if (auto *p = proc_.apvts().getParameter(OpenAmDm12Processor::macroIdForIndex(dragging_))) {
+                p->endChangeGesture();
+            }
+            dragging_ = -1;
+        }
+    }
+
     void setTheme(const suite::ToolbarTheme &t)
     {
         theme_ = t;
@@ -227,6 +237,9 @@ public:
             owner_.showParamContextMenu(pid, e.getScreenPosition());
             return;
         }
+        if (!e.mods.isLeftButtonDown()) {
+            return;
+        }
         dragging_ = idx;
         dragStartX_ = e.position.x;
         dragStartVal_ = proc_.getMacroValue(idx);
@@ -262,8 +275,11 @@ public:
         repaint();
     }
 
-    void mouseUp(const juce::MouseEvent &) override
+    void mouseUp(const juce::MouseEvent &e) override
     {
+        if (dragging_ >= 0 && e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown()) {
+            return;
+        }
         if (dragging_ >= 0) {
             if (auto *p = proc_.apvts().getParameter(OpenAmDm12Processor::macroIdForIndex(dragging_))) {
                 p->endChangeGesture();
@@ -374,7 +390,7 @@ OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
 
     // 1. Top SuiteToolbar (showPostFx = false for dry 36-voice path; showMacrosToggle = true)
     suite::SuiteToolbar::Callbacks tbCb;
-    tbCb.onOpenBrowser = [this]() { openPatchBrowserOverlay(); };
+    tbCb.onOpenBrowser = [this]() { setPresetBrowserVisible(!isPresetBrowserVisible()); };
     tbCb.onImportFiles = [this]() { launchImportFileChooser(); };
     tbCb.onPrevPatch = [this]() {
         processor_.stepProgram(-1);
@@ -588,6 +604,13 @@ void OpenAmDm12Editor::applyUiSettings(const suite::ExtendedSettings &s, bool up
     tooltipsEnabled_ = s.tooltipsEnabled;
     ccBadgesEnabled_ = s.ccBadgesEnabled;
     reducedMotion_ = s.reducedMotion;
+
+    if (kbChanged) {
+        if (dragTarget_ == DragTarget::Keybed || dragTarget_ == DragTarget::PitchWheel || dragTarget_ == DragTarget::ModWheel) {
+            endActiveDragGesture();
+        }
+        releaseAllPerformanceInputs();
+    }
 
     if (tooltipsEnabled_ && tooltipWindow_ == nullptr) {
         tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
@@ -2624,7 +2647,7 @@ void OpenAmDm12Editor::endActiveDragGesture()
 
 void OpenAmDm12Editor::panelMouseUp(const juce::MouseEvent &e)
 {
-    if (dragTarget_ != DragTarget::None && e.mods.isLeftButtonDown()) {
+    if (dragTarget_ != DragTarget::None && e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown()) {
         return;
     }
     if (pressedButton_ >= 0 && pressedButton_ < static_cast<int>(buttons_.size())
@@ -2881,7 +2904,8 @@ bool OpenAmDm12Editor::keyPressed(const juce::KeyPress &key)
         return false;
     }
     if ((browserOverlay_ != nullptr && browserOverlay_->isVisible())
-        || (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())) {
+        || (settingsOverlay_ != nullptr && settingsOverlay_->isVisible())
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) {
         return false;
     }
     if (!qwertyCaptureEnabled_) {

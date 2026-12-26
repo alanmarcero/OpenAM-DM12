@@ -210,19 +210,64 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     check(proc2.getRawParam(dm12::P_VCF_RES) == 188, "State round-trip VCF Res failed");
     check(proc2.getOctaveShift() == 1, "State round-trip Octave Shift failed");
 
-    // 7. Interactive teardown safety while Browser AND Settings overlays are active!
+    // 7. Interactive teardown & Wave 2 browser/QWERTY/audition/lock safety checks!
+    proc.uiPanic();
+    proc.setRawParamFromUi(dm12::P_ENV1_R, 0);
+    for (int blk = 0; blk < 4; ++blk) {
+        juce::AudioBuffer<float> warmBuf(2, 256);
+        juce::MidiBuffer warmMidi;
+        proc.processBlock(warmBuf, warmMidi);
+    }
     ed->setPresetBrowserVisible(true);
     check(ed->isPresetBrowserVisible(), "Browser overlay should open cleanly");
+    (void)ed->keyPressed(juce::KeyPress('q'));
+    {
+        juce::AudioBuffer<float> qwBuf(2, 256);
+        juce::MidiBuffer qwMidi;
+        proc.processBlock(qwBuf, qwMidi);
+    }
+    check(proc.getTelemetrySnapshot().activeVoiceCount == 0,
+          "QWERTY keyPressed while Patch Browser is visible must trigger zero synth voices");
+
+    proc.triggerAutoAudition(true);
+    {
+        juce::AudioBuffer<float> audBuf(2, 256);
+        juce::MidiBuffer audMidi;
+        proc.processBlock(audBuf, audMidi);
+    }
+    check(proc.getTelemetrySnapshot().activeVoiceCount > 0,
+          "Auto-audition should trigger active synth voice(s)");
+    ed->setPresetBrowserVisible(false);
+    for (int blk = 0; blk < 6; ++blk) {
+        juce::AudioBuffer<float> relBuf(2, 256);
+        juce::MidiBuffer relMidi;
+        proc.processBlock(relBuf, relMidi);
+    }
+    check(proc.getTelemetrySnapshot().activeVoiceCount == 0,
+          "Closing Patch Browser must stop auto-audition notes cleanly");
+
+    // Locked direct unison controls still accept intentional manual UI edits while locking against preset/CC
+    proc.midiCc().setLocked(OpenAmDm12Processor::kUnisonVoicesId, true);
+    proc.setUnisonVoicesFromUi(8);
+    check(proc.getUnisonVoices() == 8, "Locked Unison Voices still accepts intentional direct UI edit");
+    proc.midiCc().setLocked(OpenAmDm12Processor::kUnisonVoicesId, false);
+
+    ed->setPresetBrowserVisible(true);
+    proc.triggerAutoAudition(true);
     (void)renderComponent(*ed, 1.0f);
     ed->setSettingsDialogVisible(true);
     check(ed->isSettingsDialogVisible(), "Settings modal should open cleanly");
     (void)renderComponent(*ed, 1.0f);
     ed.reset();
 
-    // Verify processor continues processing audio cleanly after editor teardown
+    // Verify processor continues processing audio cleanly after editor teardown with zero stuck audition notes
     juce::AudioBuffer<float> audio(2, 256);
     juce::MidiBuffer midi;
-    proc.processBlock(audio, midi);
+    for (int blk = 0; blk < 6; ++blk) {
+        proc.processBlock(audio, midi);
+    }
+    check(proc.getTelemetrySnapshot().activeVoiceCount == 0,
+          "Editor teardown mid-audition must release all audition voices");
     check(std::abs(proc.getTelemetrySnapshot().pitchWheel) < 0.05f,
           "Teardown must keep pitch wheel centered safely");
 
@@ -285,6 +330,18 @@ void renderScreenshots(const juce::File &outDir, const juce::File &tmpDir)
     ed.setPresetBrowserVisible(true);
     check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("preset-browser.png")), "Save preset-browser.png");
     ed.setPresetBrowserVisible(false);
+
+    if (outDir.getFileName() != "screenshots") {
+        // 5. fx-page.png: FX LCD page view
+        ed.setLcdPageForTesting(dm12ui::LcdPage::FxBypassed);
+        check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("fx-page.png")), "Save fx-page.png");
+
+        // 6. scale-075.png: 0.75x UI scale legibility & layout render
+        ed.setLcdPageForTesting(dm12ui::LcdPage::Prog);
+        ed.applyZoomScalePreset(0.75f);
+        check(saveImagePng(renderComponent(ed, 1.0f), outDir.getChildFile("scale-075.png")), "Save scale-075.png");
+        ed.applyZoomScalePreset(1.00f);
+    }
 }
 
 } // namespace
