@@ -1,5 +1,10 @@
 # OpenAM-DM12 changes
 
+## 1.1.8
+- Added front-panel and macro-strip hover tooltips, truncated existing temporary files before WAV/MIDI drag exports and standalone WAV recording, and synced Extended Settings on reopen.
+- Direct value entry round-trips all 193 parameters, mapping bare unitless BPM, swing percentage, unison detune cents, and sequence lengths to their musical values.
+- Fixed real-OS left-button release handling, off-keybed glissando Note-Off, macro drag gesture teardown, and MIDI CC override reset when the host parameter is at default.
+
 ## 1.1.7
 - Init Poly uses the hardware Default Program parameter defaults from Appendix 4 of the manual, including OSC 1 Saw and Pulse on, OSC 2 Tone Mod at 125, VCF Envelope Velocity at 105, envelope times and curves at 0/128/255/128, and Voice Drift at 32. Saved sessions and preset banks load unchanged.
 
