@@ -78,7 +78,8 @@ juce::Colour dm12BrandAccent(suite::UiTheme theme) noexcept
 // ============================================================================
 // Inner PanelCanvas (logical 1600 x 620 or 1600 x 336 transformed by szoom::Driver)
 // ============================================================================
-class OpenAmDm12Editor::PanelCanvas final : public juce::Component {
+class OpenAmDm12Editor::PanelCanvas final : public juce::Component,
+                                            public juce::SettableTooltipClient {
 public:
     explicit PanelCanvas(OpenAmDm12Editor &owner) : owner_(owner)
     {
@@ -106,7 +107,8 @@ private:
 // ============================================================================
 // Collapsible 8-Macro Horizontal Strip (28px tall when visible)
 // ============================================================================
-class OpenAmDm12Editor::MacroStripComponent final : public juce::Component {
+class OpenAmDm12Editor::MacroStripComponent final : public juce::Component,
+                                                    public juce::SettableTooltipClient {
 public:
     MacroStripComponent(OpenAmDm12Processor &proc, OpenAmDm12Editor &owner)
         : proc_(proc), owner_(owner)
@@ -199,11 +201,15 @@ public:
                                      proc_.midiCc().isLocked(pid),
                                      proc_.midiCc().isLearning(pid),
                                      "Drag macro slider (Shift = fine, double-click = reset, right-click = Lock/CC)");
+            setTooltip(owner_.tooltipsEnabled_ ? (name + ": " + juce::String(pct) + "%") : juce::String{});
+            return;
         }
+        setTooltip({});
     }
 
     void mouseExit(const juce::MouseEvent &) override
     {
+        setTooltip({});
         if (hovered_ >= 0) {
             hovered_ = -1;
             repaint();
@@ -585,8 +591,11 @@ void OpenAmDm12Editor::applyUiSettings(const suite::ExtendedSettings &s, bool up
 
     if (tooltipsEnabled_ && tooltipWindow_ == nullptr) {
         tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
-    } else if (!tooltipsEnabled_) {
+    }
+    if (!tooltipsEnabled_) {
         tooltipWindow_.reset();
+        if (panelCanvas_ != nullptr) panelCanvas_->setTooltip({});
+        if (macroStrip_ != nullptr) macroStrip_->setTooltip({});
     }
 
     if (themeChanged || kbChanged) {
@@ -1926,9 +1935,22 @@ void OpenAmDm12Editor::timerCallback()
 
 void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
 {
-    if (!hoverBarVisible_) {
+    if (!hoverBarVisible_ && !tooltipsEnabled_) {
         return;
     }
+
+    auto emitHover = [&](const juce::String &title, const juce::String &val, int cc,
+                         bool locked, bool learning, const juce::String &help) {
+        if (hoverBarVisible_) {
+            hoverBar_.setInfo(title, val, cc, locked, learning, help);
+        }
+        if (panelCanvas_ != nullptr) {
+            const juce::String tip = tooltipsEnabled_
+                ? (val.isNotEmpty() ? (title + ": " + val) : title)
+                : juce::String{};
+            panelCanvas_->setTooltip(tip);
+        }
+    };
 
     auto setParamInfo = [&](int offset, const juce::String &help) {
         const auto &m = dm12::paramMeta(offset);
@@ -1936,12 +1958,12 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
         const juce::String valTxt = (offset == dm12::P_POLY_MODE && processor_.isUnisonActive())
             ? ((processor_.isUnisonPoly() ? "UNISON-" : "MONO-") + juce::String(processor_.getActiveUnisonVoiceCount()))
             : juce::String(dm12::formatParamValue(offset, processor_.getRawParam(offset)));
-        hoverBar_.setInfo(juce::String(m.name),
-                          valTxt,
-                          processor_.midiCc().assignment(pid),
-                          processor_.midiCc().isLocked(pid),
-                          processor_.midiCc().isLearning(pid),
-                          help);
+        emitHover(juce::String(m.name),
+                  valTxt,
+                  processor_.midiCc().assignment(pid),
+                  processor_.midiCc().isLocked(pid),
+                  processor_.midiCc().isLearning(pid),
+                  help);
     };
 
     if (hoveredFader_ >= 0 && hoveredFader_ < static_cast<int>(faders_.size())) {
@@ -1953,12 +1975,12 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
     }
     if (hoveredVol_) {
         const auto pid = OpenAmDm12Processor::kMasterVolId;
-        hoverBar_.setInfo("Master Volume",
-                          juce::String(masterNormToDb(processor_.getMasterVolume()), 1) + " dB",
-                          processor_.midiCc().assignment(pid),
-                          processor_.midiCc().isLocked(pid),
-                          processor_.midiCc().isLearning(pid),
-                          "Master output level (double-click = 0 dB, right-click = Lock / CC)");
+        emitHover("Master Volume",
+                  juce::String(masterNormToDb(processor_.getMasterVolume()), 1) + " dB",
+                  processor_.midiCc().assignment(pid),
+                  processor_.midiCc().isLocked(pid),
+                  processor_.midiCc().isLearning(pid),
+                  "Master output level (double-click = 0 dB, right-click = Lock / CC)");
         return;
     }
     if (hoveredPorta_) {
@@ -1967,12 +1989,12 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
     }
     if (hoveredUniVoices_) {
         const auto pid = OpenAmDm12Processor::kUnisonVoicesId;
-        hoverBar_.setInfo("Unison Voices",
-                          juce::String(processor_.getUnisonVoices()) + " Voices",
-                          processor_.midiCc().assignment(pid),
-                          processor_.midiCc().isLocked(pid),
-                          processor_.midiCc().isLearning(pid),
-                          "Unison stack voice count 2..24 (double-click = 4, right-click = Lock / CC)");
+        emitHover("Unison Voices",
+                  juce::String(processor_.getUnisonVoices()) + " Voices",
+                  processor_.midiCc().assignment(pid),
+                  processor_.midiCc().isLocked(pid),
+                  processor_.midiCc().isLearning(pid),
+                  "Unison stack voice count 2..24 (double-click = 4, right-click = Lock / CC)");
         return;
     }
     if (hoveredUniDetune_) {
@@ -1982,37 +2004,37 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
     if (hoveredUniSpread_) {
         const int pct = static_cast<int>(std::lround(std::abs(static_cast<float>(processor_.getRawParam(dm12::P_VCA_PAN_SPREAD)) - 128.0f) / 127.0f * 100.0f));
         const auto pid = OpenAmDm12Processor::paramIdForOffset(dm12::P_VCA_PAN_SPREAD);
-        hoverBar_.setInfo("Unison Spread",
-                          juce::String(pct) + "%",
-                          processor_.midiCc().assignment(pid),
-                          processor_.midiCc().isLocked(pid),
-                          processor_.midiCc().isLearning(pid),
-                          "Unison stereo spread 0..100% (double-click = 0%, right-click = Lock / CC / Macro)");
+        emitHover("Unison Spread",
+                  juce::String(pct) + "%",
+                  processor_.midiCc().assignment(pid),
+                  processor_.midiCc().isLocked(pid),
+                  processor_.midiCc().isLearning(pid),
+                  "Unison stereo spread 0..100% (double-click = 0%, right-click = Lock / CC / Macro)");
         return;
     }
     if (hoveredButton_ >= 0 && hoveredButton_ < static_cast<int>(buttons_.size())) {
         const auto &b = buttons_[static_cast<size_t>(hoveredButton_)];
         if (b.action == BtnAction::UnisonOn) {
-            hoverBar_.setInfo("Unison On/Off", processor_.isUnisonActive() ? "ON" : "OFF",
-                              processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE)),
-                              processor_.midiCc().isLocked(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE)),
-                              false, "Toggle Unison stack On/Off (right-click = Poly Mode Lock / CC)");
+            emitHover("Unison On/Off", processor_.isUnisonActive() ? "ON" : "OFF",
+                      processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE)),
+                      processor_.midiCc().isLocked(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE)),
+                      false, "Toggle Unison stack On/Off (right-click = Poly Mode Lock / CC)");
             return;
         }
         if (b.action == BtnAction::UnisonPoly) {
-            hoverBar_.setInfo("Unison Mode", processor_.isUnisonPoly() ? "POLY" : "MONO",
-                              processor_.midiCc().assignment(OpenAmDm12Processor::kUnisonPolyId),
-                              processor_.midiCc().isLocked(OpenAmDm12Processor::kUnisonPolyId),
-                              processor_.midiCc().isLearning(OpenAmDm12Processor::kUnisonPolyId),
-                              "Toggle Poly Unison vs Mono Unison (right-click = Lock / CC)");
+            emitHover("Unison Mode", processor_.isUnisonPoly() ? "POLY" : "MONO",
+                      processor_.midiCc().assignment(OpenAmDm12Processor::kUnisonPolyId),
+                      processor_.midiCc().isLocked(OpenAmDm12Processor::kUnisonPolyId),
+                      processor_.midiCc().isLearning(OpenAmDm12Processor::kUnisonPolyId),
+                      "Toggle Poly Unison vs Mono Unison (right-click = Lock / CC)");
             return;
         }
         if (b.action == BtnAction::UnisonAnalog) {
             const int m = processor_.getAnalogUnisonModel();
-            hoverBar_.setInfo("Analog Unison Model",
-                              m == 1 ? "ANALOG (60%)" : (m == 2 ? "ANALOG FULL" : "CLASSIC"),
-                              -1, false, false,
-                              "Cycle Analog Unison model: Analog 60% -> Analog Full -> Classic");
+            emitHover("Analog Unison Model",
+                      m == 1 ? "ANALOG (60%)" : (m == 2 ? "ANALOG FULL" : "CLASSIC"),
+                      -1, false, false,
+                      "Cycle Analog Unison model: Analog 60% -> Analog Full -> Classic");
             return;
         }
         const int off = paramOffsetForButton(b.action);
@@ -2023,8 +2045,8 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
             return;
         }
         const juce::String name = b.labelTop.isNotEmpty() ? b.labelTop : b.labelBot;
-        hoverBar_.setInfo(name, isButtonLit(b) ? "ACTIVE" : "IDLE", -1, false, false,
-                          "Hardware panel switch");
+        emitHover(name, isButtonLit(b) ? "ACTIVE" : "IDLE", -1, false, false,
+                  "Hardware panel switch");
         return;
     }
     const int lcdOff = dm12ui::hitTestLcdParamOffset(p, lcdBezelLogicalRect(), processor_, lcdState_);
@@ -2033,20 +2055,28 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
         return;
     }
     if (hoveredRotary_) {
-        hoverBar_.setInfo("Value Encoder", "DIAL", -1, false, false, "Drag or scroll to adjust selected LCD parameter or step patches");
+        emitHover("Value Encoder", "DIAL", -1, false, false, "Drag or scroll to adjust selected LCD parameter or step patches");
         return;
     }
     if (hoveredPitch_) {
-        hoverBar_.setInfo("Pitch Wheel", juce::String(static_cast<int>(std::lround(uiPitchWheelPos_ * 100.0f))) + "%",
-                          -1, false, false, "Spring-return pitch bend wheel");
+        emitHover("Pitch Wheel", juce::String(static_cast<int>(std::lround(uiPitchWheelPos_ * 100.0f))) + "%",
+                  -1, false, false, "Spring-return pitch bend wheel");
         return;
     }
     if (hoveredMod_) {
-        hoverBar_.setInfo("Mod Wheel", juce::String(static_cast<int>(std::lround(processor_.getTelemetrySnapshot().modWheel * 100.0f))) + "%",
-                          1, false, false, "Modulation wheel (CC 1; double-click = 0%)");
+        emitHover("Mod Wheel", juce::String(static_cast<int>(std::lround(processor_.getTelemetrySnapshot().modWheel * 100.0f))) + "%",
+                  1, false, false, "Modulation wheel (CC 1; double-click = 0%)");
+        return;
+    }
+    if (hoveredKeyMidi_ >= 0) {
+        emitHover("Keyboard", "MIDI " + juce::String(hoveredKeyMidi_), -1, false, false,
+                  "49-key velocity & aftertouch keyboard");
         return;
     }
     hoverBar_.clearInfo();
+    if (panelCanvas_ != nullptr) {
+        panelCanvas_->setTooltip({});
+    }
 }
 
 void OpenAmDm12Editor::panelMouseMove(const juce::MouseEvent &e)
@@ -2118,6 +2148,9 @@ void OpenAmDm12Editor::panelMouseExit(const juce::MouseEvent &)
     hoveredUniVoices_ = hoveredUniDetune_ = hoveredUniSpread_ = false;
     hoveredKeyMidi_ = -1;
     hoverBar_.clearInfo();
+    if (panelCanvas_ != nullptr) {
+        panelCanvas_->setTooltip({});
+    }
     panelCanvas_->repaint();
 }
 
@@ -2559,12 +2592,12 @@ void OpenAmDm12Editor::panelMouseDrag(const juce::MouseEvent &e)
         case DragTarget::Keybed: {
             float vel = 0.85f;
             const int midi = dm12ui::hitTestKeybed(p, &vel);
-            if (midi >= 0 && midi != activeMouseKeyMidi_) {
+            if (midi != activeMouseKeyMidi_) {
                 if (activeMouseKeyMidi_ >= 0) processor_.uiNoteOff(activeMouseKeyMidi_);
                 activeMouseKeyMidi_ = midi;
-                processor_.uiNoteOn(midi, vel);
+                if (midi >= 0) processor_.uiNoteOn(midi, vel);
             }
-            const float aft = std::clamp((p.y - dragStartLogical_.y) / 90.0f, 0.0f, 1.0f);
+            const float aft = midi >= 0 ? std::clamp((p.y - dragStartLogical_.y) / 90.0f, 0.0f, 1.0f) : 0.0f;
             processor_.uiAftertouch(aft);
             panelCanvas_->repaint();
             break;
@@ -2589,8 +2622,11 @@ void OpenAmDm12Editor::endActiveDragGesture()
     dragIndex_ = -1;
 }
 
-void OpenAmDm12Editor::panelMouseUp(const juce::MouseEvent &)
+void OpenAmDm12Editor::panelMouseUp(const juce::MouseEvent &e)
 {
+    if (dragTarget_ != DragTarget::None && e.mods.isLeftButtonDown()) {
+        return;
+    }
     if (pressedButton_ >= 0 && pressedButton_ < static_cast<int>(buttons_.size())
         && buttons_[static_cast<size_t>(pressedButton_)].action == BtnAction::TapHold
         && !tapHoldLongPressFired_) {

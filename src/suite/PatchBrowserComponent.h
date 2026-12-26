@@ -854,7 +854,9 @@ private:
         }
         if (menu.getNumItems() == 0)
             return;
-        menu.showMenuAsync(juce::PopupMenu::Options{},
+        const auto rowRect = bankList_.getRowPosition(row, true);
+        const auto screenArea = rowRect.isEmpty() ? bankList_.getScreenBounds() : bankList_.localAreaToGlobal(rowRect);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&bankList_).withTargetScreenArea(screenArea),
                            [safe = juce::Component::SafePointer<PatchBrowserComponent>(this), item](int res) {
                                if (safe == nullptr || res == 0)
                                    return;
@@ -959,6 +961,8 @@ private:
 
     void listBoxItemClicked(int row, const juce::MouseEvent &e) override
     {
+        if (e.mods.isPopupMenu() || e.mods.isAltDown())
+            return;
         if (row < 0 || row >= static_cast<int>(filtered_.size()))
             return;
         selectedPatch_ = filtered_[static_cast<size_t>(row)];
@@ -976,8 +980,10 @@ private:
             cb_.onAutoAudition();
     }
 
-    void listBoxItemDoubleClicked(int row, const juce::MouseEvent &) override
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent &e) override
     {
+        if (e.mods.isPopupMenu() || e.mods.isAltDown())
+            return;
         if (row < 0 || row >= static_cast<int>(filtered_.size()))
             return;
         selectedPatch_ = filtered_[static_cast<size_t>(row)];
@@ -1116,7 +1122,7 @@ private:
         aw->addTextEditor("lsb", cur.second >= 0 ? juce::String(cur.second) : "0", "LSB (CC32, 0-127):");
         aw->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, bankId,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([bankId,
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
             if (res != 1 || safe == nullptr || safeAw == nullptr)
@@ -1144,16 +1150,16 @@ private:
         aw->addTextEditor("name", "My Bank", "Bank Name:");
         aw->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res != 1 || safe == nullptr || safeAw == nullptr || !cb_.onCreateUserBank)
+            if (res != 1 || safe == nullptr || safeAw == nullptr || !safe->cb_.onCreateUserBank)
                 return;
             const auto name = safeAw->getTextEditorContents("name").trim();
             if (name.isEmpty())
                 return;
-            cb_.onCreateUserBank(name);
-            reload();
+            safe->cb_.onCreateUserBank(name);
+            safe->reload();
         }), true);
     }
 
@@ -1170,16 +1176,16 @@ private:
         aw->addTextEditor("name", bank->name, "Name:");
         aw->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, bankId,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([bankId,
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res != 1 || safe == nullptr || safeAw == nullptr || !cb_.onRenameUserBank)
+            if (res != 1 || safe == nullptr || safeAw == nullptr || !safe->cb_.onRenameUserBank)
                 return;
             const auto name = safeAw->getTextEditorContents("name").trim();
             if (name.isEmpty())
                 return;
-            cb_.onRenameUserBank(bankId, name);
-            reload();
+            safe->cb_.onRenameUserBank(bankId, name);
+            safe->reload();
         }), true);
     }
 
@@ -1215,7 +1221,7 @@ private:
         aw->addTextEditor("name", "Live Set 1", "Name:");
         aw->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this,
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([
             safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
             safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
             if (res != 1 || safe == nullptr || safeAw == nullptr)
@@ -1223,8 +1229,8 @@ private:
             const auto name = safeAw->getTextEditorContents("name").trim();
             if (name.isEmpty())
                 return;
-            manager_.createPlaylist(name);
-            rebuildBankRows();
+            safe->manager_.createPlaylist(name);
+            safe->rebuildBankRows();
         }), true);
     }
 
@@ -1244,19 +1250,49 @@ private:
     bool favoritesViaNav_ = false;
     std::unique_ptr<juce::FileChooser> sourceChooser_;
 
+    template <typename Base>
+    class NoMenuButton final : public Base
+    {
+    public:
+        using Base::Base;
+        void mouseDown(const juce::MouseEvent &e) override
+        {
+            menuGesture_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+            if (menuGesture_)
+                return;
+            Base::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent &e) override
+        {
+            if (menuGesture_)
+                return;
+            Base::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent &e) override
+        {
+            const bool ignore = menuGesture_ || e.mods.isPopupMenu() || e.mods.isAltDown();
+            menuGesture_ = false;
+            if (ignore)
+                return;
+            Base::mouseUp(e);
+        }
+    private:
+        bool menuGesture_ = false;
+    };
+
     BankListModel bankModel_;
     juce::ListBox bankList_{"Banks"}, patchList_{"Patches"};
-    juce::TextButton closeBtn_, showInitBtn_, favOnlyBtn_, hideDupBtn_, auditionBtn_;
-    juce::TextButton importBankBtn_;
-    juce::TextButton bankUpBtn_, bankDownBtn_, addBankBtn_, addPlaylistBtn_;
-    juce::TextButton renBankBtn_, dupBankBtn_, delBankBtn_, midiBankBtn_;
-    juce::TextButton addFolderBtn_, addFileBtn_, removeSrcBtn_, rescanBtn_, revealBtn_;
+    NoMenuButton<juce::TextButton> closeBtn_, showInitBtn_, favOnlyBtn_, hideDupBtn_, auditionBtn_;
+    NoMenuButton<juce::TextButton> importBankBtn_;
+    NoMenuButton<juce::TextButton> bankUpBtn_, bankDownBtn_, addBankBtn_, addPlaylistBtn_;
+    NoMenuButton<juce::TextButton> renBankBtn_, dupBankBtn_, delBankBtn_, midiBankBtn_;
+    NoMenuButton<juce::TextButton> addFolderBtn_, addFileBtn_, removeSrcBtn_, rescanBtn_, revealBtn_;
     juce::TextEditor searchBox_, nameEdit_, authorEdit_, notesEdit_, tagsEdit_;
     juce::ComboBox catBox_, tagBox_, sortBox_, saveCatBox_;
-    juce::TextButton saveMetaBtn_, favToggleBtn_, setDefaultBtn_, addToPlBtn_;
-    juce::TextButton saveBtn_, saveAsBtn_, revertBtn_, initBtn_;
-    juce::TextButton mutSubtleBtn_, mutMedBtn_, mutFullBtn_;
-    juce::TextButton copyBtn_, pasteBtn_, importBtn_, exportSyxBtn_, exportZipBtn_;
+    NoMenuButton<juce::TextButton> saveMetaBtn_, favToggleBtn_, setDefaultBtn_, addToPlBtn_;
+    NoMenuButton<juce::TextButton> saveBtn_, saveAsBtn_, revertBtn_, initBtn_;
+    NoMenuButton<juce::TextButton> mutSubtleBtn_, mutMedBtn_, mutFullBtn_;
+    NoMenuButton<juce::TextButton> copyBtn_, pasteBtn_, importBtn_, exportSyxBtn_, exportZipBtn_;
 };
 
 } // namespace suite

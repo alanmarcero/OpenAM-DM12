@@ -625,10 +625,13 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         return false;
     }
 
-    // Match against formatted enum/label strings first (for discrete/named parameters)
-    if (!m.isSignedInt8 && (m.maxVal - m.minVal) <= 132) {
+    // Match against formatted enum/label strings first across the full parameter range
+    if ((m.maxVal - m.minVal) <= 255) {
         for (int v = m.minVal; v <= m.maxVal; ++v) {
-            if (trimLower(formatParamValue(offset, static_cast<uint8_t>(v))) == low) {
+            const uint8_t rawByte = m.isSignedInt8
+                ? static_cast<uint8_t>(static_cast<int8_t>(v))
+                : static_cast<uint8_t>(std::clamp(v, 0, 255));
+            if (trimLower(formatParamValue(offset, rawByte)) == low) {
                 outValue = v;
                 return true;
             }
@@ -651,9 +654,10 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         return true;
     }
 
+    const std::string numStr = (low.rfind("+/-", 0) == 0) ? low.substr(3) : low;
     char *endPtr = nullptr;
-    const double parsed = std::strtod(low.c_str(), &endPtr);
-    if (endPtr == low.c_str()) {
+    const double parsed = std::strtod(numStr.c_str(), &endPtr);
+    if (endPtr == numStr.c_str()) {
         return false;
     }
 
@@ -661,17 +665,28 @@ bool parseParamValue(int offset, const std::string &text, int &outValue)
         outValue = std::clamp(static_cast<int>(std::lround(parsed)) - 20, m.minVal, m.maxVal);
         return true;
     }
-    if (offset == P_TRANSPOSE && low.find("st") != std::string::npos) {
+    const bool isModDepth = (offset >= P_MOD1_SRC && offset <= P_MOD8_DEP)
+                            && ((offset - P_MOD1_SRC) % 3 == 2);
+    if (isModDepth || offset == P_VCA_PAN_SPREAD || offset == P_PORTA_BALANCE || offset == P_TRANSPOSE) {
         outValue = std::clamp(static_cast<int>(std::lround(parsed)) + 128, m.minVal, m.maxVal);
         return true;
     }
-    if (offset == P_OSC2_PITCH && low.find("st") != std::string::npos) {
+    if (offset >= P_SEQ_STEP1 && offset <= P_SEQ_STEP32) {
+        outValue = std::clamp(static_cast<int>(std::lround(parsed)) + 128, 1, m.maxVal);
+        return true;
+    }
+    if (offset == P_OSC2_PITCH) {
         const double raw = (parsed < 0.0) ? (128.0 + parsed * (128.0 / 12.0)) : (128.0 + parsed * (127.0 / 12.0));
         outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
         return true;
     }
-    if (offset == P_VCA_LEVEL && low.find("db") != std::string::npos) {
+    if (offset == P_VCA_LEVEL) {
         const double raw = ((parsed + 12.0) / 18.0) * 255.0;
+        outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
+        return true;
+    }
+    if (offset == P_UNISON_DETUNE && (low.find('c') != std::string::npos || low.rfind("+/-", 0) == 0)) {
+        const double raw = (parsed / 50.0) * 255.0;
         outValue = std::clamp(static_cast<int>(std::lround(raw)), m.minVal, m.maxVal);
         return true;
     }

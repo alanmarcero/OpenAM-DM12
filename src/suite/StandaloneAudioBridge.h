@@ -124,8 +124,7 @@ public:
         if (sampleRate <= 0.0)
             return false;
         destFile.getParentDirectory().createDirectory();
-        if (destFile.existsAsFile())
-            destFile.deleteFile();
+        destFile.deleteFile();
         std::unique_ptr<juce::OutputStream> stream(destFile.createOutputStream());
         if (stream == nullptr)
             return false;

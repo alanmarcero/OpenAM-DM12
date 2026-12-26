@@ -22,8 +22,18 @@ public:
 
     std::function<juce::File()> renderWavFile;
 
+    void mouseDown(const juce::MouseEvent &e) override
+    {
+        menuGesture_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+        if (menuGesture_)
+            return;
+        juce::TextButton::mouseDown(e);
+    }
+
     void mouseDrag(const juce::MouseEvent &e) override
     {
+        if (menuGesture_)
+            return;
         if (dragStarted_ || e.getDistanceFromDragStart() < 6 || !renderWavFile) {
             juce::TextButton::mouseDrag(e);
             return;
@@ -36,7 +46,11 @@ public:
 
     void mouseUp(const juce::MouseEvent &e) override
     {
+        const bool ignore = menuGesture_ || e.mods.isPopupMenu() || e.mods.isAltDown();
+        menuGesture_ = false;
         dragStarted_ = false;
+        if (ignore)
+            return;
         juce::TextButton::mouseUp(e);
     }
 
@@ -47,8 +61,7 @@ public:
         const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
         dir.createDirectory();
         const auto file = dir.getChildFile(clean + ".wav");
-        if (file.existsAsFile())
-            file.deleteFile();
+        file.deleteFile();
         std::unique_ptr<juce::OutputStream> stream(file.createOutputStream());
         if (stream == nullptr)
             return {};
@@ -66,6 +79,7 @@ public:
 
 private:
     bool dragStarted_ = false;
+    bool menuGesture_ = false;
 };
 
 // Drag-to-DAW MIDI clip button: exports arp/sequencer pattern as a Standard MIDI File (.mid) on drag.
@@ -82,8 +96,18 @@ public:
 
     std::function<juce::File()> renderMidiFile;
 
+    void mouseDown(const juce::MouseEvent &e) override
+    {
+        menuGesture_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+        if (menuGesture_)
+            return;
+        juce::TextButton::mouseDown(e);
+    }
+
     void mouseDrag(const juce::MouseEvent &e) override
     {
+        if (menuGesture_)
+            return;
         if (dragStarted_ || e.getDistanceFromDragStart() < 6 || !renderMidiFile) {
             juce::TextButton::mouseDrag(e);
             return;
@@ -96,7 +120,11 @@ public:
 
     void mouseUp(const juce::MouseEvent &e) override
     {
+        const bool ignore = menuGesture_ || e.mods.isPopupMenu() || e.mods.isAltDown();
+        menuGesture_ = false;
         dragStarted_ = false;
+        if (ignore)
+            return;
         juce::TextButton::mouseUp(e);
     }
 
@@ -107,8 +135,7 @@ public:
         const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
         dir.createDirectory();
         const auto file = dir.getChildFile(clean + ".mid");
-        if (file.existsAsFile())
-            file.deleteFile();
+        file.deleteFile();
         juce::MidiFile mf;
         mf.setTicksPerQuarterNote(ticksPerQuarter);
         juce::MidiMessageSequence track = seq;
@@ -126,6 +153,7 @@ public:
 
 private:
     bool dragStarted_ = false;
+    bool menuGesture_ = false;
 };
 
 } // namespace suite

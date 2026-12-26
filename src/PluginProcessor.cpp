@@ -201,6 +201,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmDm12Processor::createP
         juce::AudioParameterIntAttributes()
             .withStringFromValueFunction([](int v, int) {
                 return juce::String(std::clamp(v, 2, 24)) + " Voices";
+            })
+            .withValueFromStringFunction([](const juce::String &t) {
+                return std::clamp(t.trim().getIntValue(), 2, 24);
             })));
     grpPoly->addChild(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{kUnisonPolyId, 1},
@@ -251,6 +254,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmDm12Processor::createP
         juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction([](float v, int) {
                 return juce::String(static_cast<int>(std::lround(v * 100.0f))) + "%";
+            })
+            .withValueFromStringFunction([](const juce::String &t) {
+                const float f = t.trim().getFloatValue();
+                return std::clamp((t.contains("%") || f > 1.0f) ? f * 0.01f : f, 0.0f, 1.0f);
             })));
     grpGlobal->addChild(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{kOctaveShiftId, 1},
@@ -259,6 +266,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmDm12Processor::createP
         juce::AudioParameterIntAttributes()
             .withStringFromValueFunction([](int v, int) {
                 return (v > 0 ? "+" : "") + juce::String(v) + " Oct";
+            })
+            .withValueFromStringFunction([](const juce::String &t) {
+                return std::clamp(t.trim().getIntValue(), -2, 2);
             })));
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;

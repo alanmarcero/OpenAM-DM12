@@ -99,6 +99,40 @@ void testApvtsGroupsFormattersAndGestures(const juce::File &tmpDir)
               + juce::String(gc.gesturesStarted) + "/" + juce::String(gc.gesturesEnded) + ")");
         check(proc.getRawParam(dm12::P_VCF_FREQ) == 160, "Drag gesture must update value to 160");
     }
+
+    // 4. Verify Enter Value formatted prefill/parse round-trip & bipolar +0 Value menu center presets (ATC1-c11)
+    auto &cc = proc.midiCc();
+    check(cc.formattedValueText("mod1_dep") == "+0", "mod1_dep formatted prefill at default 128 must be '+0'");
+    check(cc.applyTextValue("mod1_dep", "22") && proc.getRawParam(dm12::P_MOD1_DEP) == 150,
+          "Entering '22' on mod1_dep must set +22 (raw 150)");
+    check(cc.applyTextValue("mod1_dep", "-28") && proc.getRawParam(dm12::P_MOD1_DEP) == 100,
+          "Entering '-28' on mod1_dep must set -28 (raw 100)");
+    check(cc.applyTextValue("mod1_dep", "0") && proc.getRawParam(dm12::P_MOD1_DEP) == 128,
+          "Entering '0' on mod1_dep must set +0 (raw 128)");
+    check(cc.applyTextValue("osc2_pitch", "0") && proc.getRawParam(dm12::P_OSC2_PITCH) == 128,
+          "Entering '0' on osc2_pitch must set +0.0 st (raw 128)");
+    check(cc.applyTextValue("vca_level", "0") && proc.getRawParam(dm12::P_VCA_LEVEL) == 170,
+          "Entering '0' on vca_level must set +0.0 dB (raw 170)");
+    check(cc.applyTextValue("unison_detune", "+/-25.0 cents") && proc.getRawParam(dm12::P_UNISON_DETUNE) == 128,
+          "Entering '+/-25.0 cents' on unison_detune must parse cleanly");
+    check(cc.applyTextValue(OpenAmDm12Processor::kMasterVolId, "50%") && std::abs(proc.getMasterVolume() - 0.50f) < 0.01f,
+          "Entering '50%' on master_volume must set 0.50");
+    check(cc.applyTextValue(OpenAmDm12Processor::kUnisonVoicesId, "6 Voices") && proc.getUnisonVoices() == 6,
+          "Entering '6 Voices' on unison_voices must set 6");
+    check(cc.applyTextValue(OpenAmDm12Processor::kOctaveShiftId, "+1 Oct") && proc.getOctaveShift() == 1,
+          "Entering '+1 Oct' on octave_shift must set +1");
+
+    for (const char *bipId : {"mod1_dep", "vca_pan_spread", "osc2_pitch", "transpose"}) {
+        juce::PopupMenu valMenu;
+        std::vector<float> vals;
+        cc.addValueMenuItems(valMenu, bipId, vals);
+        const auto *bp = proc.apvts().getParameter(bipId);
+        const bool hasCenter = bp != nullptr && std::any_of(vals.begin(), vals.end(), [bp](float n) {
+            const auto t = bp->getText(n, 32).trim();
+            return t == "+0" || t == "+0.0 st" || t == "+0 st";
+        });
+        check(hasCenter, juce::String("Bipolar Value menu must include +0 center stop for ") + bipId);
+    }
 }
 
 void testStateCompareChordMemoryAndNoHostGestures(const juce::File &tmpDir)
@@ -881,6 +915,29 @@ void testDragExportsReplaceFiles()
     check(wavLength == 2400 && std::abs(back.getSample(0, 0) + 0.5f) < 0.001f && firstNote == 72,
           "A second drag export must replace the first file (WAV " + juce::String(wavLength) + " samples, first sample "
               + juce::String(back.getSample(0, 0), 3) + ", " + juce::String(wavFile.getSize()) + " bytes; MIDI first note " + juce::String(firstNote) + ")");
+
+    // StandaloneAudioBridge::startRecordingWav must also truncate/replace an existing WAV path cleanly (SDIV-1).
+    auto &bridge = suite::StandaloneAudioBridge::instance();
+    const auto recFile = wavFile.getSiblingFile("dm12_rec_replace_test.wav");
+    const float *firstPtrs[2] = {first.getReadPointer(0), first.getReadPointer(1)};
+    const float *secondPtrs[2] = {second.getReadPointer(0), second.getReadPointer(1)};
+    check(bridge.startRecordingWav(recFile, 48000.0, 2), "First startRecordingWav succeeds");
+    bridge.tapAudioBlock(firstPtrs, 2, 4800);
+    bridge.stopRecordingWav();
+    check(bridge.startRecordingWav(recFile, 48000.0, 2), "Second startRecordingWav onto existing path succeeds");
+    bridge.tapAudioBlock(secondPtrs, 2, 2400);
+    bridge.stopRecordingWav();
+
+    std::unique_ptr<juce::AudioFormatReader> recReader(wav.createReaderFor(new juce::FileInputStream(recFile), true));
+    juce::AudioBuffer<float> recBack(2, 1);
+    recBack.clear();
+    if (recReader != nullptr) recReader->read(&recBack, 0, 1, 0, true, true);
+    const juce::int64 recLen = recReader != nullptr ? recReader->lengthInSamples : -1;
+    check(recLen == 2400 && std::abs(recBack.getSample(0, 0) + 0.5f) < 0.001f,
+          "Second startRecordingWav must replace first file (got " + juce::String(recLen) + " samples)");
+    wavFile.deleteFile();
+    midFile.deleteFile();
+    recFile.deleteFile();
 }
 
 int main()

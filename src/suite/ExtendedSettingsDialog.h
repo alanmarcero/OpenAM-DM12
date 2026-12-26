@@ -127,6 +127,36 @@ public:
     }
 
 private:
+    template <typename Base>
+    class NoMenuButton final : public Base
+    {
+    public:
+        using Base::Base;
+        void mouseDown(const juce::MouseEvent &e) override
+        {
+            menuGesture_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+            if (menuGesture_)
+                return;
+            Base::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent &e) override
+        {
+            if (menuGesture_)
+                return;
+            Base::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent &e) override
+        {
+            const bool ignore = menuGesture_ || e.mods.isPopupMenu() || e.mods.isAltDown();
+            menuGesture_ = false;
+            if (ignore)
+                return;
+            Base::mouseUp(e);
+        }
+    private:
+        bool menuGesture_ = false;
+    };
+
     void emitChange()
     {
         if (cb_.onSettingsChanged)
@@ -205,7 +235,7 @@ private:
         y += 28;
 
         auto addToggle = [&](const juce::String &label, bool val, std::function<void(bool)> fn) {
-            auto *tb = new juce::ToggleButton(label);
+            auto *tb = new NoMenuButton<juce::ToggleButton>(label);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->setBounds(12, y, 315, 22);
             tb->onClick = [tb, fn = std::move(fn)]() { fn(tb->getToggleState()); };
@@ -246,7 +276,7 @@ private:
 
             static constexpr int kBufs[6] = {32, 64, 128, 256, 512, 1024};
             for (int i = 0; i < 6; ++i) {
-                auto *b = new juce::TextButton(juce::String(kBufs[i]));
+                auto *b = new NoMenuButton<juce::TextButton>(juce::String(kBufs[i]));
                 b->setBounds(rightX + i * 48, 34, 44, 22);
                 b->onClick = [sz = kBufs[i], hdr]() {
                     const auto err = StandaloneAudioBridge::instance().setBufferSizeSafe(sz);
@@ -259,18 +289,18 @@ private:
                 page->addAndMakeVisible(b);
             }
 
-            auto *testBtn = new juce::TextButton("Test Sound");
+            auto *testBtn = new NoMenuButton<juce::TextButton>("Test Sound");
             testBtn->setBounds(rightX + 294, 34, 90, 22);
             testBtn->onClick = []() { StandaloneAudioBridge::instance().triggerTestOutput(); };
             page->addAndMakeVisible(testBtn);
 
-            auto *asioBtn = new juce::TextButton("ASIO Control Panel");
+            auto *asioBtn = new NoMenuButton<juce::TextButton>("ASIO Control Panel");
             asioBtn->setBounds(rightX, 62, 136, 22);
             asioBtn->setEnabled(bridge.hasAsioControlPanel());
             asioBtn->onClick = []() { StandaloneAudioBridge::instance().openAsioControlPanel(); };
             page->addAndMakeVisible(asioBtn);
 
-            auto *metroBtn = new juce::ToggleButton("Metronome");
+            auto *metroBtn = new NoMenuButton<juce::ToggleButton>("Metronome");
             metroBtn->setToggleState(bridge.isMetronomeEnabled(), juce::dontSendNotification);
             metroBtn->setBounds(rightX + 144, 62, 100, 22);
             metroBtn->onClick = [metroBtn]() {
@@ -278,7 +308,7 @@ private:
             };
             page->addAndMakeVisible(metroBtn);
 
-            auto *recBtn = new juce::TextButton(bridge.isRecordingWav() ? "Stop WAV Rec" : "Rec WAV");
+            auto *recBtn = new NoMenuButton<juce::TextButton>(bridge.isRecordingWav() ? "Stop WAV Rec" : "Rec WAV");
             recBtn->setBounds(rightX + 250, 62, 134, 22);
             recBtn->onClick = [recBtn, pname = pluginName_]() {
                 auto &br = StandaloneAudioBridge::instance();
@@ -317,7 +347,7 @@ private:
         auto *page = new juce::Component();
         int y = 10;
 
-        auto *zl = new juce::ToggleButton("Zero-Latency Mode (forces 1x oversampling & 0-sample limiter)");
+        auto *zl = new NoMenuButton<juce::ToggleButton>("Zero-Latency Mode (forces 1x oversampling & 0-sample limiter)");
         zl->setToggleState(settings_.rt.zeroLatencyMode, juce::dontSendNotification);
         zl->setBounds(12, y, 440, 22);
         zl->onClick = [this, zl]() {
@@ -426,7 +456,7 @@ private:
         addSlider("Aftertouch Curve:", -1.0, 1.0, 0.05, settings_.rt.aftertouchCurve,
                   [this](double v) { settings_.rt.aftertouchCurve = static_cast<float>(v); emitChange(); });
 
-        auto *mpeOn = new juce::ToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
+        auto *mpeOn = new NoMenuButton<juce::ToggleButton>("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
         mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
         mpeOn->setBounds(12, y, 355, 22);
         mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
@@ -500,7 +530,7 @@ private:
         ry += 40;
 
         auto addTuneBtn = [&](const juce::String &txt, const juce::String &ext, std::function<void(const juce::File &)> fn) {
-            auto *b = new juce::TextButton(txt);
+            auto *b = new NoMenuButton<juce::TextButton>(txt);
             b->setBounds(rx, ry, 210, 24);
             b->onClick = [this, ext, fn = std::move(fn)]() {
                 if (!fn) return;
@@ -521,7 +551,7 @@ private:
         addTuneBtn("Load Keyboard Map (.kbm)...", "*.kbm", cb_.onLoadKbm);
         addTuneBtn("Load AnaMark (.tun)...", "*.tun", cb_.onLoadTun);
 
-        auto *rstBtn = new juce::TextButton("Reset to 12-TET (A4=440)");
+        auto *rstBtn = new NoMenuButton<juce::TextButton>("Reset to 12-TET (A4=440)");
         rstBtn->setBounds(rx, ry, 210, 24);
         rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
         page->addAndMakeVisible(rstBtn);
@@ -587,12 +617,12 @@ private:
         ccCurveSlider_->onValueChange = applyRangeEdits;
         page->addAndMakeVisible(ccCurveSlider_);
 
-        ccInvertBtn_ = new juce::ToggleButton("Invert");
+        ccInvertBtn_ = new NoMenuButton<juce::ToggleButton>("Invert");
         ccInvertBtn_->setBounds(182, 192, 68, 20);
         ccInvertBtn_->onClick = applyRangeEdits;
         page->addAndMakeVisible(ccInvertBtn_);
 
-        auto *remCcBtn = new juce::TextButton("Unmap");
+        auto *remCcBtn = new NoMenuButton<juce::TextButton>("Unmap");
         remCcBtn->setBounds(254, 192, 54, 20);
         remCcBtn->onClick = [this]() {
             if (midiCc_ == nullptr || ccTableList_ == nullptr) return;
@@ -604,7 +634,7 @@ private:
         };
         page->addAndMakeVisible(remCcBtn);
 
-        auto *unlockBtn = new juce::TextButton("Unlock");
+        auto *unlockBtn = new NoMenuButton<juce::TextButton>("Unlock");
         unlockBtn->setTooltip("Unlock all locked parameters");
         unlockBtn->setBounds(310, 192, 48, 20);
         unlockBtn->onClick = [this]() {
@@ -615,7 +645,7 @@ private:
         };
         page->addAndMakeVisible(unlockBtn);
 
-        auto *badgeToggle = new juce::ToggleButton("Show CC Badges on Mapped Front-Panel Controls");
+        auto *badgeToggle = new NoMenuButton<juce::ToggleButton>("Show CC Badges on Mapped Front-Panel Controls");
         badgeToggle->setToggleState(settings_.ccBadgesEnabled, juce::dontSendNotification);
         badgeToggle->setBounds(12, 220, 340, 22);
         badgeToggle->onClick = [this, badgeToggle]() {
@@ -624,7 +654,7 @@ private:
         };
         page->addAndMakeVisible(badgeToggle);
 
-        auto *saveProf = new juce::TextButton("Save Profile...");
+        auto *saveProf = new NoMenuButton<juce::TextButton>("Save Profile...");
         saveProf->setBounds(12, 250, 108, 24);
         saveProf->onClick = [this]() {
             if (!cb_.onSaveCcProfile) return;
@@ -640,7 +670,7 @@ private:
         };
         page->addAndMakeVisible(saveProf);
 
-        auto *loadProf = new juce::TextButton("Load Profile...");
+        auto *loadProf = new NoMenuButton<juce::TextButton>("Load Profile...");
         loadProf->setBounds(126, 250, 108, 24);
         loadProf->onClick = [this]() {
             if (!cb_.onLoadCcProfile) return;
@@ -658,7 +688,7 @@ private:
         };
         page->addAndMakeVisible(loadProf);
 
-        auto *dm12ProfBtn = new juce::TextButton("DM12 NRPN Preset");
+        auto *dm12ProfBtn = new NoMenuButton<juce::TextButton>("DM12 NRPN Preset");
         dm12ProfBtn->setBounds(12, 280, 165, 24);
         dm12ProfBtn->onClick = [this]() {
             if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("dm12_nrpn");
@@ -666,7 +696,7 @@ private:
         };
         page->addAndMakeVisible(dm12ProfBtn);
 
-        auto *gmProfBtn = new juce::TextButton("GM CC Preset");
+        auto *gmProfBtn = new NoMenuButton<juce::TextButton>("GM CC Preset");
         gmProfBtn->setBounds(185, 280, 165, 24);
         gmProfBtn->onClick = [this]() {
             if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("gm_cc");
@@ -747,7 +777,7 @@ private:
             };
             page->addAndMakeVisible(pBox);
 
-            auto *bip = new juce::ToggleButton("Bip");
+            auto *bip = new NoMenuButton<juce::ToggleButton>("Bip");
             bip->setBounds(rx + 272, ty, 58, 22);
             bip->onClick = [this, macroSelBox, bip, t]() {
                 const int mi = std::clamp(macroSelBox->getSelectedId() - 1, 0, ExtendedSettings::kNumMacros - 1);
@@ -781,7 +811,7 @@ private:
         int y = 10;
 
         auto addToggle = [&](const juce::String &txt, bool val, std::function<void(bool)> fn) {
-            auto *tb = new juce::ToggleButton(txt);
+            auto *tb = new NoMenuButton<juce::ToggleButton>(txt);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->setBounds(12, y, 360, 22);
             tb->onClick = [tb, fn = std::move(fn)]() { fn(tb->getToggleState()); };
@@ -829,7 +859,7 @@ private:
         int zx = 136;
         for (const auto &z : zooms) {
             const float sc = z.second;
-            auto *zb = new juce::TextButton(z.first);
+            auto *zb = new NoMenuButton<juce::TextButton>(z.first);
             zb->setBounds(zx, y, 48, 22);
             zb->onClick = [this, sc]() {
                 if (cb_.onZoomPresetSelected)
@@ -840,17 +870,17 @@ private:
         }
         y += 34;
 
-        auto *saveDefBtn = new juce::TextButton("Save as Default Preferences");
+        auto *saveDefBtn = new NoMenuButton<juce::TextButton>("Save as Default Preferences");
         saveDefBtn->setBounds(12, y, 200, 26);
         saveDefBtn->onClick = [this]() { if (cb_.onSaveDefaults) cb_.onSaveDefaults(); };
         page->addAndMakeVisible(saveDefBtn);
 
-        auto *openBanksBtn = new juce::TextButton("Open User Banks Folder");
+        auto *openBanksBtn = new NoMenuButton<juce::TextButton>("Open User Banks Folder");
         openBanksBtn->setBounds(222, y, 170, 26);
         openBanksBtn->onClick = [this]() { if (cb_.onOpenUserBanksFolder) cb_.onOpenUserBanksFolder(); };
         page->addAndMakeVisible(openBanksBtn);
 
-        auto *rescanBtn = new juce::TextButton("Rescan .syx Banks");
+        auto *rescanBtn = new NoMenuButton<juce::TextButton>("Rescan .syx Banks");
         rescanBtn->setBounds(400, y, 140, 26);
         rescanBtn->onClick = [this]() { if (cb_.onRescanUserBanks) cb_.onRescanUserBanks(); };
         page->addAndMakeVisible(rescanBtn);
@@ -892,7 +922,7 @@ private:
     juce::String pluginName_;
     ToolbarTheme theme_;
 
-    juce::TextButton closeBtn_;
+    NoMenuButton<juce::TextButton> closeBtn_;
     juce::TabbedComponent tabs_{juce::TabbedButtonBar::TabsAtTop};
     std::unique_ptr<juce::FileChooser> fileChooser_;
 
