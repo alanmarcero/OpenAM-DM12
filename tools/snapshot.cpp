@@ -113,6 +113,20 @@ void runUiVerification(const juce::File &tmpDir, const juce::File &optionalSyxFi
     }
 
     auto ed = std::make_unique<OpenAmDm12Editor>(proc);
+    {
+        const auto &children = ed->getChildren();
+        const auto hoverIt = std::find_if(children.begin(), children.end(), [](const juce::Component *c) {
+            return dynamic_cast<const suite::HoverInfoBar *>(c) != nullptr;
+        });
+        check(hoverIt != children.end(), "Editor must contain HoverInfoBar");
+        if (hoverIt != children.end()) {
+            const auto *hoverBar = dynamic_cast<const suite::HoverInfoBar *>(*hoverIt);
+            const juce::String expectedVersion = juce::String("v") + JucePlugin_VersionString;
+            check(hoverBar->versionText() == expectedVersion,
+                  "HoverInfoBar version text mismatch: got '" + hoverBar->versionText()
+                      + "', expected '" + expectedVersion + "'");
+        }
+    }
 
     // 2. Expanded Mode (1600 x 670) layout + resize invariants across 65%, 100%, 150%
     ed->setKeyboardVisibleForTesting(true);

@@ -240,7 +240,10 @@ public:
             || exeLower.contains("pluginval")
             || exeLower.contains("vst3plugintesthost")
             || exeLower.contains("openamdm12shot")
-            || exeLower.startsWith("dm12_");
+            || exeLower.startsWith("dm12_")
+            || exeLower == "python"
+            || exeLower == "pythonw"
+            || exeLower.startsWith("python3");
     }
 
     static bool isPluginHelperProcess()

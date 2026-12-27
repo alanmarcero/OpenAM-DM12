@@ -1,5 +1,9 @@
 # OpenAM-DM12 changes
 
+## 1.1.9
+- Display the plugin version (`v1.1.9`) in the bottom-right corner of the hover info bar, clear of hover text and the window resize grip.
+- Exclude Python helper processes (`python`, `python3*`, `pythonw`) from last-session state persistence.
+
 ## 1.1.8
 - Added front-panel and macro-strip hover tooltips, truncated existing temporary files before WAV/MIDI drag exports and standalone WAV recording, and synced Extended Settings on reopen.
 - Direct value entry round-trips all 193 parameters, mapping bare unitless BPM, swing percentage, unison detune cents, and sequence lengths to their musical values.

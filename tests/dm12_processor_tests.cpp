@@ -481,10 +481,11 @@ void testOversamplingPdcLimiterMidiOutIgnorePcAndSysex(const juce::File &tmpDir)
 
 void testLastSessionState(const juce::File &tmpDir)
 {
-    // 1. Verify isPluginHelperProcessName() returns true for all 8 required helper/test process names
+    // 1. Verify isPluginHelperProcessName() returns true for helper/test/script process names
     const char *helpers[] = {
         "vst3_helper", "lv2_helper", "auval", "auvaltool",
-        "pluginval", "vst3plugintesthost", "openamdm12shot", "dm12_processor_tests", "dm12_sysex_tests"
+        "pluginval", "vst3plugintesthost", "openamdm12shot", "dm12_processor_tests", "dm12_sysex_tests",
+        "python", "python3", "python3.12", "pythonw"
     };
     for (const char *name : helpers) {
         check(suite::LastSessionState::isPluginHelperProcessName(name),
@@ -1031,6 +1032,8 @@ void testWave3ParamRoundTripCcResetSettingsAndStress(const juce::File &tmpDir)
 
     // 3. ExtendedSettingsDialog reopen sync + Interface tab label fit + Patch Browser 0-results & Esc clear
     auto ed = std::make_unique<OpenAmDm12Editor>(*proc);
+    check(suite::HoverInfoBar{}.versionText() == juce::String("v") + JucePlugin_VersionString,
+          "HoverInfoBar defaults to plugin version string");
     ed->setSettingsDialogVisible(true);
     check(ed->isSettingsDialogVisible() && ed->settingsForTesting() != nullptr, "Settings dialog opens");
     ed->setSettingsDialogVisible(false);
