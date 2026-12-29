@@ -96,4 +96,6 @@ ctest --test-dir build-tests --output-on-failure
 
 ## License
 
-Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Bundled UI fonts (`Michroma`, `Archivo`, `Jost`, `JetBrains Mono`) are licensed under the SIL Open Font License 1.1 (see `fonts/`). Third-party `.syx` sound banks (`presets/DM12_Synth_Wizards.syx`, `presets/DM12_Retro_Electro.syx`, and `presets/AA1_DM12_Classic_Analog.syx`) are excluded from the MPL-2.0 source-code grant (see [`presets/README.md`](presets/README.md)).
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). Bundled UI fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
+
+- Historical/community third-party `.syx` banks under `presets/` are excluded from the AGPL-3.0 source grant; see [`presets/README.md`](presets/README.md).
