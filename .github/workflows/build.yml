@@ -199,6 +199,7 @@ jobs:
           if [ -e "$a/CLAP/OpenAM-DM12.clap" ]; then cp -R "$a/CLAP/OpenAM-DM12.clap" "$o/"; fi
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           tar -czf "$o.tar.gz" "$o"
+          zip -rq "$o.zip" "$o"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
