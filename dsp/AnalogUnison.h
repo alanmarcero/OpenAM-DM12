@@ -198,31 +198,55 @@ struct Body {
     float band = 0.0f, low = 0.0f, subBand = 0.0f, subLow = 0.0f;
     float k = 0.0f, ks = 0.0f, m = 0.0f, ms = 0.0f, inv = 0.0f;
     float gain = 0.0f, target = 0.0f, step = 0.0f;
+    float lastMainCps = -1.0f, lastSecondCps = -1.0f;
+    int lastSlot = -1, lastCount = -1;
+    float lastAmount = -1.0f, lastSlew = -1.0f;
+
+    void reset() noexcept
+    {
+        *this = Body{};
+    }
 
     void tune(float mainCyclesPerSample, float secondCyclesPerSample,
               int slot, int count, float amount, float smoothing)
     {
-        const float n = static_cast<float>(count);
-        float next = 0.0f;
-        if (amount > 0.0f && count > 1) {
-            const float power = n * centerShare(n, amount);
-            const float weight = slot == 0 ? power : (n - power) / (n - 1.0f);
-            next = std::sqrt(weight) - 1.0f;
+        if (slot != lastSlot || count != lastCount || amount != lastAmount || smoothing != lastSlew) {
+            const float n = static_cast<float>(count);
+            float next = 0.0f;
+            if (amount > 0.0f && count > 1) {
+                const float power = n * centerShare(n, amount);
+                const float weight = slot == 0 ? power : (n - power) / (n - 1.0f);
+                next = std::sqrt(weight) - 1.0f;
+            }
+            target = next;
+            step = smoothing;
+            lastSlot = slot;
+            lastCount = count;
+            lastAmount = amount;
+            lastSlew = smoothing;
         }
-        target = next;
-        step = smoothing;
         if (smoothing >= 1.0f)
-            gain = next;
+            gain = target;
+        if (mainCyclesPerSample == lastMainCps && secondCyclesPerSample == lastSecondCps) {
+            if (secondCyclesPerSample <= 0.0f)
+                subBand = subLow = 0.0f;
+            return;
+        }
+        lastMainCps = mainCyclesPerSample;
+        lastSecondCps = secondCyclesPerSample;
         const float w = 3.14159265f * std::clamp(mainCyclesPerSample, 0.00005f, 0.44f);
         k = std::tan(w);
-        ks = 0.0f;
-        if (secondCyclesPerSample > 0.0f)
-            ks = std::tan(3.14159265f * std::clamp(secondCyclesPerSample, 0.00005f, 0.44f));
-        else
-            subBand = subLow = 0.0f;
         m = 1.0f / (1.0f + k * k);
-        ms = 1.0f / (1.0f + ks * ks);
-        inv = 1.0f / (2.0f + k * m + ks * ms);
+        if (secondCyclesPerSample > 0.0f) {
+            ks = std::tan(3.14159265f * std::clamp(secondCyclesPerSample, 0.00005f, 0.44f));
+            ms = 1.0f / (1.0f + ks * ks);
+            inv = 1.0f / (2.0f + k * m + ks * ms);
+        } else {
+            ks = 0.0f;
+            ms = 1.0f;
+            subBand = subLow = 0.0f;
+            inv = 1.0f / (2.0f + k * m);
+        }
     }
 
     // Coupled trapezoidal integrators, Q=2. Returns upper harmonics hp and outputs
@@ -231,6 +255,14 @@ struct Body {
     {
         gain += step * (target - gain);
         const float a = (band - k * low) * m;
+        if (ks == 0.0f) {
+            const float hp = (2.0f * x - a) * inv;
+            const float bp = a + k * m * hp;
+            band = 2.0f * bp - band;
+            low += 2.0f * k * bp;
+            lowWeighted = (1.0f + gain) * (x - hp);
+            return hp;
+        }
         const float b = (subBand - ks * subLow) * ms;
         const float hp = (2.0f * x - a - b) * inv;
         const float bp = a + k * m * hp;

@@ -376,6 +376,13 @@ private:
         float arpGate = 0.0f, seqSlew = 0.0f;
     };
 
+    struct CompiledModSlot {
+        uint8_t slot = 0;
+        uint8_t src = 0;
+        uint8_t dst = 0;
+        float baseDepth = 0.0f;
+    };
+
     enum class ParamAddrMode : uint8_t { None = 0, Nrpn, Rpn };
 
     // Internal note triggering (post chord / arp)
@@ -402,8 +409,10 @@ private:
     float advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
                      float delayMod, float slewMod, float shapeMod,
                      bool lockPhase = false, float lockedPhase = 0.0f) noexcept;
+    void rebuildModMatrixCache() noexcept;
     void evaluateModMatrix(const Voice &v, float lfo1Val, float lfo2Val,
                            ModAccum &out) const noexcept;
+    static void applyModDest(int dst, float amt, ModAccum &out) noexcept;
     float readModSource(const Voice &v, int src, float lfo1Val, float lfo2Val) const noexcept;
     float effectivePitchWheel(const Voice &v) const noexcept;
     float effectiveMpeBend(const Voice &v) const noexcept;
@@ -421,10 +430,13 @@ private:
 
     void updateNoiseCoeffs() noexcept;
     float nextNoiseSample(Voice &v) noexcept;
-    static float polyBlep(float t, float dt) noexcept;
     static float warpCurve(float t, float curveNorm) noexcept;
 
     Dm12Program program_;
+    std::array<CompiledModSlot, NUM_MOD_SLOTS> activeMetaModSlots_{};
+    std::array<CompiledModSlot, NUM_MOD_SLOTS> activeModSlots_{};
+    int numActiveMetaModSlots_ = 0;
+    int numActiveModSlots_ = 0;
     double sampleRate_ = 48000.0;
     float invSampleRate_ = 1.0f / 48000.0f;
     float dcCoeff_ = 0.999345f;

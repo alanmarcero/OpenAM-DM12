@@ -92,8 +92,13 @@ jobs:
         shell: bash
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
-      - name: Configure (Windows / Linux)
-        if: runner.os != 'macOS'
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cmake -B build -T ClangCL -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 

@@ -29,6 +29,8 @@ $cmakeArgs = @(
     "-DCMAKE_MT=C:/Program Files/LLVM/bin/llvm-mt.exe",
     "-DCMAKE_RC_COMPILER=C:/Program Files/LLVM/bin/llvm-rc.exe",
     "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc -fdelayed-template-parsing -Wno-delayed-template-parsing-in-cxx20",
+    "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /clang:-O3",
+    "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /clang:-O3",
     "-DCMAKE_EXE_LINKER_FLAGS=/machine:x64 /NODEFAULTLIB:msvcrtd.lib /DEFAULTLIB:msvcrt.lib",
     "-DCMAKE_SHARED_LINKER_FLAGS=/machine:x64 /NODEFAULTLIB:msvcrtd.lib /DEFAULTLIB:msvcrt.lib",
     "-DCMAKE_MODULE_LINKER_FLAGS=/machine:x64 /NODEFAULTLIB:msvcrtd.lib /DEFAULTLIB:msvcrt.lib",
@@ -48,8 +50,8 @@ if ($ClapDir -ne "") {
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Target -ne "") {
-    & cmake --build build --target $Target
+    & cmake --build build --parallel 4 --target $Target
 } else {
-    & cmake --build build
+    & cmake --build build --parallel 4
 }
 exit $LASTEXITCODE

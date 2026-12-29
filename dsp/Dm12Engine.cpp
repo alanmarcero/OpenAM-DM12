@@ -6,6 +6,17 @@
 #include <cmath>
 #include <cstring>
 
+#if !defined(DM12_HAS_SSE2)
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define DM12_HAS_SSE2 1
+#else
+#define DM12_HAS_SSE2 0
+#endif
+#endif
+#if DM12_HAS_SSE2
+#include <emmintrin.h>
+#endif
+
 namespace dm12 {
 
 namespace {
@@ -41,22 +52,25 @@ inline float randBipolar(uint32_t &state) noexcept
     return static_cast<float>(static_cast<int32_t>(r)) * (1.0f / 2147483648.0f);
 }
 
+inline float fastExp2f(float x) noexcept
+{
+    const float xc = std::clamp(x, -126.0f, 126.0f);
+    const int32_t ni = static_cast<int32_t>(xc + 126.5f) - 126;
+    const float f = xc - static_cast<float>(ni);
+    const float p = 1.0f + f * (0.69314721f + f * (0.24022243f
+                  + f * (0.055503274f + f * (0.009671460f + f * 0.0013400289f))));
+    const uint32_t bits = static_cast<uint32_t>(ni + 127) << 23;
+    float scale;
+    std::memcpy(&scale, &bits, sizeof(scale));
+    return p * scale;
+}
+
 inline float fastTanh(float x) noexcept
 {
     if (x >= 3.0f) return 1.0f;
     if (x <= -3.0f) return -1.0f;
     const float x2 = x * x;
     return std::clamp(x * (27.0f + x2) / (27.0f + 9.0f * x2), -1.0f, 1.0f);
-}
-
-inline float fastTanhDeriv(float x) noexcept
-{
-    if (std::abs(x) >= 3.0f) {
-        return 0.0f;
-    }
-    const float x2 = x * x;
-    const float r = (9.0f - x2) / (3.0f * (3.0f + x2));
-    return r * r;
 }
 
 inline float flushDenormal(float x) noexcept
@@ -69,58 +83,576 @@ inline float wrapUnit(float phase) noexcept
     return phase - std::floor(phase);
 }
 
-// Implicit trapezoidal 1-pole OTA integrator: w + g * tanh(w) = (x - state) / Vt
-inline float solveOtaStage(float x, float &state, float g) noexcept
+inline float polyBlepInv(float t, float dt, float invDt) noexcept
+{
+    if (t < dt) {
+        const float x = t * invDt;
+        return x + x - x * x - 1.0f;
+    }
+    if (t > 1.0f - dt) {
+        const float x = (t - 1.0f) * invDt;
+        return x * x + x + x + 1.0f;
+    }
+    return 0.0f;
+}
+
+#if DM12_HAS_SSE2
+inline __m128 rcpNr4(__m128 den) noexcept
+{
+    const __m128 r0 = _mm_rcp_ps(den);
+    return _mm_mul_ps(r0, _mm_sub_ps(_mm_set1_ps(2.0f), _mm_mul_ps(den, r0)));
+}
+
+inline __m128 fastTanh4(__m128 x) noexcept
+{
+    const __m128 signMask = _mm_set1_ps(-0.0f);
+    const __m128 kThree = _mm_set1_ps(3.0f);
+    const __m128 kOne = _mm_set1_ps(1.0f);
+    const __m128 absX = _mm_andnot_ps(signMask, x);
+    const __m128 satMask = _mm_cmpge_ps(absX, kThree);
+    const __m128 signOne = _mm_or_ps(_mm_and_ps(signMask, x), kOne);
+    if (_mm_movemask_ps(satMask) == 0xF) {
+        return signOne;
+    }
+    const __m128 xc = _mm_max_ps(_mm_set1_ps(-3.0f), _mm_min_ps(kThree, x));
+    const __m128 x2 = _mm_mul_ps(xc, xc);
+    const __m128 num = _mm_mul_ps(xc, _mm_add_ps(_mm_set1_ps(27.0f), x2));
+    const __m128 den = _mm_add_ps(_mm_set1_ps(27.0f), _mm_mul_ps(_mm_set1_ps(9.0f), x2));
+    __m128 y = _mm_mul_ps(num, rcpNr4(den));
+    y = _mm_max_ps(_mm_set1_ps(-1.0f), _mm_min_ps(kOne, y));
+    return _mm_or_ps(_mm_and_ps(satMask, signOne), _mm_andnot_ps(satMask, y));
+}
+
+// Solves w + c * fastTanh(w) = b (c >= 0) and returns fastTanh(w*) with 0 divps.
+inline __m128 solveTanhImplicit4(__m128 b, __m128 c, __m128 inv1PlusC) noexcept
+{
+    const __m128 signMask = _mm_set1_ps(-0.0f);
+    const __m128 kThree = _mm_set1_ps(3.0f);
+    const __m128 kNegThree = _mm_set1_ps(-3.0f);
+    const __m128 kNine = _mm_set1_ps(9.0f);
+    const __m128 k27 = _mm_set1_ps(27.0f);
+    const __m128 kOne = _mm_set1_ps(1.0f);
+
+    const __m128 absB = _mm_andnot_ps(signMask, b);
+    const __m128 satMask = _mm_cmpge_ps(absB, _mm_add_ps(kThree, c));
+    const __m128 signOne = _mm_or_ps(_mm_and_ps(signMask, b), kOne);
+    if (_mm_movemask_ps(satMask) == 0xF) {
+        return signOne;
+    }
+
+    __m128 w = _mm_max_ps(kNegThree, _mm_min_ps(kThree, _mm_mul_ps(b, inv1PlusC)));
+
+    for (int iter = 0; iter < 2; ++iter) {
+        const __m128 w2 = _mm_mul_ps(w, w);
+        const __m128 s = _mm_add_ps(kThree, w2);
+        const __m128 t = _mm_mul_ps(kNine, s);
+        const __m128 inner = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(w, b), t),
+                                        _mm_mul_ps(_mm_mul_ps(c, w), _mm_add_ps(k27, w2)));
+        const __m128 num = _mm_mul_ps(s, inner);
+        const __m128 nineMinusW2 = _mm_sub_ps(kNine, w2);
+        const __m128 den = _mm_add_ps(_mm_mul_ps(s, t),
+                                      _mm_mul_ps(c, _mm_mul_ps(nineMinusW2, nineMinusW2)));
+        const __m128 dw = _mm_mul_ps(num, rcpNr4(den));
+        w = _mm_max_ps(kNegThree, _mm_min_ps(kThree, _mm_sub_ps(w, dw)));
+    }
+
+    const __m128 w2 = _mm_mul_ps(w, w);
+    const __m128 thNum = _mm_mul_ps(w, _mm_add_ps(k27, w2));
+    const __m128 thDen = _mm_add_ps(k27, _mm_mul_ps(kNine, w2));
+    __m128 th = _mm_mul_ps(thNum, rcpNr4(thDen));
+    th = _mm_max_ps(_mm_set1_ps(-1.0f), _mm_min_ps(kOne, th));
+    return _mm_or_ps(_mm_and_ps(satMask, signOne), _mm_andnot_ps(satMask, th));
+}
+
+inline __m128 solveOtaStage4(__m128 x, __m128 &state, __m128 g, __m128 gVt, __m128 inv1PlusG) noexcept
+{
+    const __m128 d = _mm_mul_ps(_mm_sub_ps(x, state), _mm_set1_ps(kInvOtaVt));
+    const __m128 th = solveTanhImplicit4(d, g, inv1PlusG);
+    const __m128 v = _mm_mul_ps(gVt, th);
+    const __m128 y = _mm_add_ps(state, v);
+    state = _mm_add_ps(y, v);
+    return y;
+}
+#else
+inline float solveTanhImplicitScalar(float b, float c, float inv1PlusC) noexcept
+{
+    if (std::abs(b) >= 3.0f + c) {
+        return std::copysign(1.0f, b);
+    }
+    float w = std::clamp(b * inv1PlusC, -3.0f, 3.0f);
+    for (int iter = 0; iter < 2; ++iter) {
+        const float w2 = w * w;
+        const float s = 3.0f + w2;
+        const float t = 9.0f * s;
+        const float num = s * ((w - b) * t + c * w * (27.0f + w2));
+        const float nm = 9.0f - w2;
+        const float den = s * t + c * nm * nm;
+        w = std::clamp(w - num / den, -3.0f, 3.0f);
+    }
+    const float w2 = w * w;
+    return std::clamp(w * (27.0f + w2) / (27.0f + 9.0f * w2), -1.0f, 1.0f);
+}
+
+inline float solveOtaStageScalar(float x, float &state, float g, float gVt, float inv1PlusG) noexcept
 {
     const float d = (x - state) * kInvOtaVt;
-    float w = d / (1.0f + g);
-    w -= (w + g * fastTanh(w) - d) / (1.0f + g * fastTanhDeriv(w));
-    w -= (w + g * fastTanh(w) - d) / (1.0f + g * fastTanhDeriv(w));
-    const float v = g * kOtaVt * fastTanh(w);
+    const float v = gVt * solveTanhImplicitScalar(d, g, inv1PlusG);
     const float y = state + v;
     state = y + v;
     return y;
 }
+#endif
+
+struct VoiceBatch {
+    float oscRaw[kCtrlRateStride * 4][4];
+    float noiseExc[kCtrlRateStride * 4][4];
+    float startG[4], dG[4];
+    float startSmallG[4], dg[4];
+    float k4Eff[4];
+    float y4Scale[4], y2Scale[4];
+    float startPoleMix[4], dPoleMix[4];
+    float startGL[4], dgL[4], startGR[4], dgR[4];
+    float startGLoL[4], dgLoL[4], startGLoR[4], dgLoR[4];
+    float s1[4], s2[4], s3[4], s4[4];
+    float stealFade[4];
+    float declickL[4], declickR[4];
+    float lastSampleL[4], lastSampleR[4];
+    float bodyGain[4], bodyTarget[4], bodyStep[4];
+    float bodyBand[4], bodyLow[4], bodySubBand[4], bodySubLow[4];
+    float bodyK[4], bodyKs[4], bodyM[4], bodyMs[4], bodyInv[4];
+    float *dstL[4];
+    float *dstR[4];
+    int voiceIdx[4];
+    bool filterBody[4];
+    int count = 0;
+    bool anyResonance = false;
+    bool anyStealFade = false;
+    bool anyFilterBody = false;
+    bool allFilterBody = true;
+    bool anyBodyDual = false;
+    bool anyDeclick = false;
+
+    void clear() noexcept
+    {
+        count = 0;
+        anyResonance = false;
+        anyStealFade = false;
+        anyFilterBody = false;
+        allFilterBody = true;
+        anyBodyDual = false;
+        anyDeclick = false;
+    }
+};
+
+void processVoiceBatch(VoiceBatch &batch, int osChunk, float osInvSampleRate,
+                       bool singleMainBus, float *mainBusL, float *mainBusR) noexcept
+{
+    const int cnt = batch.count;
+    const float declickDecay = 1.0f - std::min(0.25f, osInvSampleRate * 950.0f);
+
+#if DM12_HAS_SSE2
+    for (int l = cnt; l < 4; ++l) {
+        for (int n = 0; n < osChunk; ++n) {
+            batch.oscRaw[n][l] = 0.0f;
+            batch.noiseExc[n][l] = 0.0f;
+        }
+        batch.startG[l] = batch.dG[l] = 0.0f;
+        batch.startSmallG[l] = batch.dg[l] = 0.0f;
+        batch.k4Eff[l] = 0.0f;
+        batch.y4Scale[l] = batch.y2Scale[l] = 0.0f;
+        batch.startPoleMix[l] = batch.dPoleMix[l] = 0.0f;
+        batch.startGL[l] = batch.dgL[l] = batch.startGR[l] = batch.dgR[l] = 0.0f;
+        batch.startGLoL[l] = batch.dgLoL[l] = batch.startGLoR[l] = batch.dgLoR[l] = 0.0f;
+        batch.s1[l] = batch.s2[l] = batch.s3[l] = batch.s4[l] = 0.0f;
+        batch.stealFade[l] = 1.0f;
+        batch.declickL[l] = batch.declickR[l] = 0.0f;
+        batch.lastSampleL[l] = batch.lastSampleR[l] = 0.0f;
+        batch.bodyGain[l] = batch.bodyTarget[l] = batch.bodyStep[l] = 0.0f;
+        batch.bodyBand[l] = batch.bodyLow[l] = batch.bodySubBand[l] = batch.bodySubLow[l] = 0.0f;
+        batch.bodyK[l] = batch.bodyKs[l] = batch.bodyM[l] = 0.0f;
+        batch.bodyMs[l] = 1.0f;
+        batch.bodyInv[l] = 0.5f;
+        batch.filterBody[l] = batch.allFilterBody;
+    }
+
+    const __m128 kOne = _mm_set1_ps(1.0f);
+    const __m128 signMask = _mm_set1_ps(-0.0f);
+    __m128 curG = _mm_loadu_ps(batch.startG);
+    const __m128 dG = _mm_loadu_ps(batch.dG);
+    __m128 curSmallG = _mm_loadu_ps(batch.startSmallG);
+    const __m128 dg = _mm_loadu_ps(batch.dg);
+    const __m128 k4Eff = _mm_loadu_ps(batch.k4Eff);
+    const __m128 y4Scale = _mm_loadu_ps(batch.y4Scale);
+    const __m128 y2Scale = _mm_loadu_ps(batch.y2Scale);
+    __m128 curPoleMix = _mm_loadu_ps(batch.startPoleMix);
+    const __m128 dPoleMix = _mm_loadu_ps(batch.dPoleMix);
+    __m128 curGL = _mm_loadu_ps(batch.startGL);
+    const __m128 dgL = _mm_loadu_ps(batch.dgL);
+    __m128 curGR = _mm_loadu_ps(batch.startGR);
+    const __m128 dgR = _mm_loadu_ps(batch.dgR);
+    __m128 curGLoL = _mm_loadu_ps(batch.startGLoL);
+    const __m128 dgLoL = _mm_loadu_ps(batch.dgLoL);
+    __m128 curGLoR = _mm_loadu_ps(batch.startGLoR);
+    const __m128 dgLoR = _mm_loadu_ps(batch.dgLoR);
+
+    __m128 s1 = _mm_loadu_ps(batch.s1);
+    __m128 s2 = _mm_loadu_ps(batch.s2);
+    __m128 s3 = _mm_loadu_ps(batch.s3);
+    __m128 s4 = _mm_loadu_ps(batch.s4);
+    __m128 stealFade = _mm_loadu_ps(batch.stealFade);
+    const __m128 stealStep = _mm_set1_ps(osInvSampleRate * 500.0f);
+    __m128 declickL = _mm_loadu_ps(batch.declickL);
+    __m128 declickR = _mm_loadu_ps(batch.declickR);
+    const __m128 declickDecayVec = _mm_set1_ps(declickDecay);
+    __m128 lastOutL = _mm_setzero_ps();
+    __m128 lastOutR = _mm_setzero_ps();
+
+    __m128 bodyGain = _mm_loadu_ps(batch.bodyGain);
+    const __m128 bodyTarget = _mm_loadu_ps(batch.bodyTarget);
+    const __m128 bodyStep = _mm_loadu_ps(batch.bodyStep);
+    __m128 bodyBand = _mm_loadu_ps(batch.bodyBand);
+    __m128 bodyLow = _mm_loadu_ps(batch.bodyLow);
+    __m128 bodySubBand = _mm_loadu_ps(batch.bodySubBand);
+    __m128 bodySubLow = _mm_loadu_ps(batch.bodySubLow);
+    const __m128 bodyK = _mm_loadu_ps(batch.bodyK);
+    const __m128 bodyKs = _mm_loadu_ps(batch.bodyKs);
+    const __m128 bodyM = _mm_loadu_ps(batch.bodyM);
+    const __m128 bodyMs = _mm_loadu_ps(batch.bodyMs);
+    const __m128 bodyInv = _mm_loadu_ps(batch.bodyInv);
+    const __m128 bodyKM = _mm_mul_ps(bodyK, bodyM);
+    const __m128 bodyTwoK = _mm_add_ps(bodyK, bodyK);
+    const __m128 bodyKsMs = _mm_mul_ps(bodyKs, bodyMs);
+    const __m128 bodyTwoKs = _mm_add_ps(bodyKs, bodyKs);
+
+    float bodyMaskFloats[4];
+    for (int l = 0; l < 4; ++l) {
+        const uint32_t bits = batch.filterBody[l] ? 0xFFFFFFFFu : 0u;
+        std::memcpy(&bodyMaskFloats[l], &bits, sizeof(float));
+    }
+    const __m128 bodyMask = _mm_loadu_ps(bodyMaskFloats);
+
+    for (int n = 0; n < osChunk; ++n) {
+        curG = _mm_add_ps(curG, dG);
+        curSmallG = _mm_add_ps(curSmallG, dg);
+        curPoleMix = _mm_add_ps(curPoleMix, dPoleMix);
+        curGL = _mm_add_ps(curGL, dgL);
+        curGR = _mm_add_ps(curGR, dgR);
+
+        const __m128 oscMix = fastTanh4(_mm_loadu_ps(batch.oscRaw[n]));
+        const __m128 mix = _mm_add_ps(oscMix, _mm_loadu_ps(batch.noiseExc[n]));
+        const __m128 inv1PlusG = _mm_sub_ps(kOne, curG);
+
+        __m128 u = mix;
+        if (batch.anyResonance) {
+            const __m128 G2 = _mm_mul_ps(curG, curG);
+            const __m128 G3 = _mm_mul_ps(G2, curG);
+            const __m128 G4 = _mm_mul_ps(G2, G2);
+            const __m128 sSum = _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(G3, s1), _mm_mul_ps(G2, s2)),
+                _mm_add_ps(_mm_mul_ps(curG, s3), s4));
+            const __m128 S = _mm_mul_ps(inv1PlusG, sSum);
+            const __m128 b = _mm_add_ps(_mm_mul_ps(G4, mix), S);
+            const __m128 c = _mm_mul_ps(k4Eff, G4);
+            const __m128 inv1PlusC = rcpNr4(_mm_add_ps(kOne, c));
+            const __m128 thY4 = solveTanhImplicit4(b, c, inv1PlusC);
+            u = _mm_sub_ps(mix, _mm_mul_ps(k4Eff, thY4));
+        }
+
+        const __m128 gVt = _mm_mul_ps(curSmallG, _mm_set1_ps(kOtaVt));
+        const __m128 y1 = solveOtaStage4(u, s1, curSmallG, gVt, inv1PlusG);
+        const __m128 y2 = solveOtaStage4(y1, s2, curSmallG, gVt, inv1PlusG);
+        const __m128 y3 = solveOtaStage4(y2, s3, curSmallG, gVt, inv1PlusG);
+        const __m128 y4 = solveOtaStage4(y3, s4, curSmallG, gVt, inv1PlusG);
+
+        const __m128 y4Out = _mm_mul_ps(y4, y4Scale);
+        const __m128 y2Out = _mm_mul_ps(y2, y2Scale);
+        const __m128 filtOut = _mm_add_ps(y4Out, _mm_mul_ps(_mm_sub_ps(y2Out, y4Out), curPoleMix));
+
+        if (batch.anyStealFade) {
+            stealFade = _mm_min_ps(kOne, _mm_add_ps(stealFade, stealStep));
+        }
+        const __m128 postVcf = _mm_mul_ps(
+            _mm_set1_ps(kVcaHeadroom),
+            fastTanh4(_mm_mul_ps(_mm_mul_ps(filtOut, stealFade), _mm_set1_ps(kInvVcaHeadroom))));
+
+        __m128 outL;
+        __m128 outR;
+        if (!batch.anyFilterBody) {
+            outL = _mm_mul_ps(postVcf, curGL);
+            outR = _mm_mul_ps(postVcf, curGR);
+        } else {
+            curGLoL = _mm_add_ps(curGLoL, dgLoL);
+            curGLoR = _mm_add_ps(curGLoR, dgLoR);
+            bodyGain = _mm_add_ps(bodyGain, _mm_mul_ps(bodyStep, _mm_sub_ps(bodyTarget, bodyGain)));
+            const __m128 a = _mm_mul_ps(_mm_sub_ps(bodyBand, _mm_mul_ps(bodyK, bodyLow)), bodyM);
+            __m128 hp;
+            if (!batch.anyBodyDual) {
+                hp = _mm_mul_ps(_mm_sub_ps(_mm_add_ps(postVcf, postVcf), a), bodyInv);
+                const __m128 bp = _mm_add_ps(a, _mm_mul_ps(bodyKM, hp));
+                bodyBand = _mm_sub_ps(_mm_add_ps(bp, bp), bodyBand);
+                bodyLow = _mm_add_ps(bodyLow, _mm_mul_ps(bodyTwoK, bp));
+            } else {
+                const __m128 b = _mm_mul_ps(_mm_sub_ps(bodySubBand, _mm_mul_ps(bodyKs, bodySubLow)), bodyMs);
+                hp = _mm_mul_ps(_mm_sub_ps(_mm_sub_ps(_mm_add_ps(postVcf, postVcf), a), b), bodyInv);
+                const __m128 bp = _mm_add_ps(a, _mm_mul_ps(bodyKM, hp));
+                const __m128 sb = _mm_add_ps(b, _mm_mul_ps(bodyKsMs, hp));
+                bodyBand = _mm_sub_ps(_mm_add_ps(bp, bp), bodyBand);
+                bodyLow = _mm_add_ps(bodyLow, _mm_mul_ps(bodyTwoK, bp));
+                bodySubBand = _mm_sub_ps(_mm_add_ps(sb, sb), bodySubBand);
+                bodySubLow = _mm_add_ps(bodySubLow, _mm_mul_ps(bodyTwoKs, sb));
+            }
+            const __m128 lowW = _mm_mul_ps(_mm_add_ps(kOne, bodyGain), _mm_sub_ps(postVcf, hp));
+            const __m128 bodyOutL = _mm_add_ps(_mm_mul_ps(hp, curGL), _mm_mul_ps(lowW, curGLoL));
+            const __m128 bodyOutR = _mm_add_ps(_mm_mul_ps(hp, curGR), _mm_mul_ps(lowW, curGLoR));
+            if (batch.allFilterBody) {
+                outL = bodyOutL;
+                outR = bodyOutR;
+            } else {
+                outL = _mm_or_ps(_mm_and_ps(bodyMask, bodyOutL), _mm_andnot_ps(bodyMask, _mm_mul_ps(postVcf, curGL)));
+                outR = _mm_or_ps(_mm_and_ps(bodyMask, bodyOutR), _mm_andnot_ps(bodyMask, _mm_mul_ps(postVcf, curGR)));
+            }
+        }
+
+        lastOutL = outL;
+        lastOutR = outR;
+
+        if (batch.anyDeclick) {
+            const __m128 maxDec = _mm_max_ps(_mm_andnot_ps(signMask, declickL),
+                                             _mm_andnot_ps(signMask, declickR));
+            const __m128 decActive = _mm_cmpgt_ps(maxDec, _mm_set1_ps(1e-7f));
+            outL = _mm_add_ps(outL, _mm_and_ps(decActive, declickL));
+            outR = _mm_add_ps(outR, _mm_and_ps(decActive, declickR));
+            declickL = _mm_or_ps(_mm_and_ps(decActive, _mm_mul_ps(declickL, declickDecayVec)),
+                                 _mm_andnot_ps(decActive, declickL));
+            declickR = _mm_or_ps(_mm_and_ps(decActive, _mm_mul_ps(declickR, declickDecayVec)),
+                                 _mm_andnot_ps(decActive, declickR));
+        }
+
+        if (singleMainBus && cnt == 4) {
+            const __m128 shufL = _mm_shuffle_ps(outL, outL, _MM_SHUFFLE(2, 3, 0, 1));
+            const __m128 sumL = _mm_add_ps(outL, shufL);
+            mainBusL[n] += _mm_cvtss_f32(_mm_add_ss(sumL, _mm_movehl_ps(shufL, sumL)));
+
+            const __m128 shufR = _mm_shuffle_ps(outR, outR, _MM_SHUFFLE(2, 3, 0, 1));
+            const __m128 sumR = _mm_add_ps(outR, shufR);
+            mainBusR[n] += _mm_cvtss_f32(_mm_add_ss(sumR, _mm_movehl_ps(shufR, sumR)));
+        } else {
+            float laneL[4];
+            float laneR[4];
+            _mm_storeu_ps(laneL, outL);
+            _mm_storeu_ps(laneR, outR);
+            for (int l = 0; l < cnt; ++l) {
+                batch.dstL[l][n] += laneL[l];
+                batch.dstR[l][n] += laneR[l];
+            }
+        }
+    }
+
+    _mm_storeu_ps(batch.s1, s1);
+    _mm_storeu_ps(batch.s2, s2);
+    _mm_storeu_ps(batch.s3, s3);
+    _mm_storeu_ps(batch.s4, s4);
+    _mm_storeu_ps(batch.stealFade, stealFade);
+    _mm_storeu_ps(batch.declickL, declickL);
+    _mm_storeu_ps(batch.declickR, declickR);
+    _mm_storeu_ps(batch.lastSampleL, lastOutL);
+    _mm_storeu_ps(batch.lastSampleR, lastOutR);
+    if (batch.anyFilterBody) {
+        _mm_storeu_ps(batch.bodyGain, bodyGain);
+        _mm_storeu_ps(batch.bodyBand, bodyBand);
+        _mm_storeu_ps(batch.bodyLow, bodyLow);
+        if (batch.anyBodyDual) {
+            _mm_storeu_ps(batch.bodySubBand, bodySubBand);
+            _mm_storeu_ps(batch.bodySubLow, bodySubLow);
+        }
+    }
+#else
+    (void)singleMainBus;
+    (void)mainBusL;
+    (void)mainBusR;
+    const float stealStep = osInvSampleRate * 500.0f;
+    for (int l = 0; l < cnt; ++l) {
+        float curG = batch.startG[l];
+        const float dG = batch.dG[l];
+        float curSmallG = batch.startSmallG[l];
+        const float dg = batch.dg[l];
+        const float k4 = batch.k4Eff[l];
+        const float y4Scale = batch.y4Scale[l];
+        const float y2Scale = batch.y2Scale[l];
+        float curPoleMix = batch.startPoleMix[l];
+        const float dPoleMix = batch.dPoleMix[l];
+        float curGL = batch.startGL[l];
+        const float dgL = batch.dgL[l];
+        float curGR = batch.startGR[l];
+        const float dgR = batch.dgR[l];
+        float curGLoL = batch.startGLoL[l];
+        const float dgLoL = batch.dgLoL[l];
+        float curGLoR = batch.startGLoR[l];
+        const float dgLoR = batch.dgLoR[l];
+        float s1 = batch.s1[l];
+        float s2 = batch.s2[l];
+        float s3 = batch.s3[l];
+        float s4 = batch.s4[l];
+        float stealFade = batch.stealFade[l];
+        float decL = batch.declickL[l];
+        float decR = batch.declickR[l];
+        float lastL = 0.0f;
+        float lastR = 0.0f;
+        const bool fb = batch.filterBody[l];
+        float bGain = batch.bodyGain[l];
+        const float bTarget = batch.bodyTarget[l];
+        const float bStep = batch.bodyStep[l];
+        float bBand = batch.bodyBand[l];
+        float bLow = batch.bodyLow[l];
+        float bSubBand = batch.bodySubBand[l];
+        float bSubLow = batch.bodySubLow[l];
+        const float bK = batch.bodyK[l];
+        const float bKs = batch.bodyKs[l];
+        const float bM = batch.bodyM[l];
+        const float bMs = batch.bodyMs[l];
+        const float bInv = batch.bodyInv[l];
+        float *outBusL = batch.dstL[l];
+        float *outBusR = batch.dstR[l];
+
+        for (int n = 0; n < osChunk; ++n) {
+            curG += dG;
+            curSmallG += dg;
+            curPoleMix += dPoleMix;
+            curGL += dgL;
+            curGR += dgR;
+
+            const float mix = fastTanh(batch.oscRaw[n][l]) + batch.noiseExc[n][l];
+            const float inv1PlusG = 1.0f - curG;
+            float u = mix;
+            if (k4 > 0.0f) {
+                const float G2 = curG * curG;
+                const float G3 = G2 * curG;
+                const float G4 = G2 * G2;
+                const float S = inv1PlusG * (G3 * s1 + G2 * s2 + curG * s3 + s4);
+                const float c = k4 * G4;
+                const float thY4 = solveTanhImplicitScalar(G4 * mix + S, c, 1.0f / (1.0f + c));
+                u = mix - k4 * thY4;
+            }
+            const float gVt = curSmallG * kOtaVt;
+            const float y1 = solveOtaStageScalar(u, s1, curSmallG, gVt, inv1PlusG);
+            const float y2 = solveOtaStageScalar(y1, s2, curSmallG, gVt, inv1PlusG);
+            const float y3 = solveOtaStageScalar(y2, s3, curSmallG, gVt, inv1PlusG);
+            const float y4 = solveOtaStageScalar(y3, s4, curSmallG, gVt, inv1PlusG);
+
+            const float y4Out = y4 * y4Scale;
+            const float y2Out = y2 * y2Scale;
+            const float filtOut = y4Out + (y2Out - y4Out) * curPoleMix;
+            if (stealFade < 1.0f) {
+                stealFade = std::min(1.0f, stealFade + stealStep);
+            }
+            const float postVcf = kVcaHeadroom * fastTanh(filtOut * stealFade * kInvVcaHeadroom);
+            float outL;
+            float outR;
+            if (fb) {
+                curGLoL += dgLoL;
+                curGLoR += dgLoR;
+                bGain += bStep * (bTarget - bGain);
+                const float a = (bBand - bK * bLow) * bM;
+                float hp;
+                if (bKs == 0.0f) {
+                    hp = (2.0f * postVcf - a) * bInv;
+                    const float bp = a + bK * bM * hp;
+                    bBand = 2.0f * bp - bBand;
+                    bLow += 2.0f * bK * bp;
+                } else {
+                    const float b = (bSubBand - bKs * bSubLow) * bMs;
+                    hp = (2.0f * postVcf - a - b) * bInv;
+                    const float bp = a + bK * bM * hp;
+                    const float sb = b + bKs * bMs * hp;
+                    bBand = 2.0f * bp - bBand;
+                    bLow += 2.0f * bK * bp;
+                    bSubBand = 2.0f * sb - bSubBand;
+                    bSubLow += 2.0f * bKs * sb;
+                }
+                const float lowW = (1.0f + bGain) * (postVcf - hp);
+                outL = hp * curGL + lowW * curGLoL;
+                outR = hp * curGR + lowW * curGLoR;
+            } else {
+                outL = postVcf * curGL;
+                outR = postVcf * curGR;
+            }
+            lastL = outL;
+            lastR = outR;
+            if (std::max(std::abs(decL), std::abs(decR)) > 1e-7f) {
+                outL += decL;
+                outR += decR;
+                decL *= declickDecay;
+                decR *= declickDecay;
+            }
+            outBusL[n] += outL;
+            outBusR[n] += outR;
+        }
+
+        batch.s1[l] = s1;
+        batch.s2[l] = s2;
+        batch.s3[l] = s3;
+        batch.s4[l] = s4;
+        batch.stealFade[l] = stealFade;
+        batch.declickL[l] = decL;
+        batch.declickR[l] = decR;
+        batch.lastSampleL[l] = lastL;
+        batch.lastSampleR[l] = lastR;
+        if (fb) {
+            batch.bodyGain[l] = bGain;
+            batch.bodyBand[l] = bBand;
+            batch.bodyLow[l] = bLow;
+            batch.bodySubBand[l] = bSubBand;
+            batch.bodySubLow[l] = bSubLow;
+        }
+    }
+#endif
+}
 
 inline float midiNoteToHz(float midiNote) noexcept
 {
-    return 440.0f * std::exp2((midiNote - 69.0f) * (1.0f / 12.0f));
+    return 440.0f * fastExp2f((midiNote - 69.0f) * (1.0f / 12.0f));
 }
 
-inline float envTimeSec(float norm01, float minSec, float maxSec) noexcept
+inline float envTimeSecLog2(float norm01, float minSec, float log2MaxOverMin) noexcept
 {
     const float c = std::clamp(norm01, 0.0f, 1.0f);
-    return minSec * std::pow(maxSec / minSec, c);
+    return minSec * fastExp2f(c * log2MaxOverMin);
 }
 
 // Hardware-tapered Attack duration (0.6 ms .. 32.0 s) and Decay/Release RC time constant (3.5 ms .. 7.2 s -> ~33 s tail)
 inline float attackDurSec(float norm01) noexcept
 {
     const float x = std::clamp(norm01, 0.0f, 1.0f);
-    return 0.0006f + 0.045f * x * x + 0.42f * x * x * x + 31.5344f * std::pow(x, 10.5f);
+    const float x2 = x * x;
+    const float x3 = x2 * x;
+    const float x5 = x2 * x3;
+    const float x10 = x5 * x5;
+    return 0.0006f + 0.045f * x2 + 0.42f * x3 + 31.5344f * x10 * std::sqrt(x);
 }
 
 inline float decayRelTauSec(float norm01) noexcept
 {
     const float x = std::clamp(norm01, 0.0f, 1.0f);
-    return 0.0035f + 0.22f * x + 0.90f * x * x * x + 6.08f * std::pow(x, 7.0f);
+    const float x2 = x * x;
+    const float x3 = x2 * x;
+    const float x4 = x2 * x2;
+    return 0.0035f + 0.22f * x + 0.90f * x3 + 6.08f * (x4 * x3);
 }
 
 // DeepMind 12 manual: 0..255 maps 0.041..65.4 Hz; mod matrix can push up to 1280 Hz
 inline float lfoRateHz(float norm, float maxHz) noexcept
 {
     constexpr float kMinHz = 0.041f;
-    constexpr float kFaderMaxHz = 65.4f;
+    constexpr float kLog2Span = 10.6394575f; // log2(65.4 / 0.041)
     const float c = std::clamp(norm, 0.0f, 2.0f);
-    return std::min(kMinHz * std::pow(kFaderMaxHz / kMinHz, c), maxHz);
+    return std::min(kMinHz * fastExp2f(c * kLog2Span), maxHz);
 }
 
 // DeepMind 12 manual: 0 = fast (25-50 ms cycle), 255 = slow (2.5-5.0 s cycle)
-inline float driftRateHz(float norm01, float dt) noexcept
+inline float driftRateHz(float norm01, float maxHz) noexcept
 {
-    const float basePeriodSec = 0.025f * std::pow(100.0f, std::clamp(norm01, 0.0f, 1.0f));
-    const float maxHz = std::min(40.0f, 0.4f / std::max(dt, 1e-6f));
-    return std::min(1.0f / basePeriodSec, maxHz);
+    const float c = std::clamp(norm01, 0.0f, 1.0f);
+    return std::min(40.0f * fastExp2f(-6.64385619f * c), maxHz);
 }
 
 inline float oscRangeSemitones(uint8_t range) noexcept
@@ -215,11 +747,26 @@ constexpr std::array<ArpPattern, NUM_ARP_PATTERNS> kArpPresetPatterns = {{
     makeArpPattern("X---x-s.X-..gxs.X---x.l-s.X.g.x."),
 }};
 
-inline float evalSplitPulseSquare(float phase, float inc, float notchWidth,
-                                  bool skipZeroPostBlep = false,
-                                  float maxLookaheadDt = 1.0f) noexcept
+inline float evalSplitPulseRawPrecomp(float phase, bool pureSq,
+                                      float e1, float e2, float e3, float e4) noexcept
 {
-    const float w = std::clamp(notchWidth, 0.0f, 0.30f);
+    if (pureSq) {
+        return (phase < 0.5f) ? 1.0f : -1.0f;
+    }
+    if (phase < 0.5f) {
+        if (phase < e1) return 1.0f;
+        if (phase < e2) return -1.0f;
+        return 1.0f;
+    }
+    if (phase < e3) return -1.0f;
+    if (phase < e4) return 1.0f;
+    return -1.0f;
+}
+
+inline float evalSplitPulseSquareFallback(float phase, float inc, float invInc,
+                                          bool pureSq, float e1, float e2, float e3, float e4,
+                                          bool skipZeroPostBlep, float maxLookaheadDt) noexcept
+{
     auto edgeBlepAt = [&](float edge, float dir) noexcept -> float {
         if (inc <= 1e-12f) {
             return 0.0f;
@@ -230,11 +777,11 @@ inline float evalSplitPulseSquare(float phase, float inc, float notchWidth,
             if (skipZeroPostBlep && edge == 0.0f) {
                 return 0.0f;
             }
-            const float x = t / inc;
+            const float x = t * invInc;
             return dir * (x + x - x * x - 1.0f);
         }
         if (t > 1.0f - inc) {
-            const float ahead = (1.0f - t) / inc;
+            const float ahead = (1.0f - t) * invInc;
             if (ahead > maxLookaheadDt) {
                 return 0.0f;
             }
@@ -244,25 +791,14 @@ inline float evalSplitPulseSquare(float phase, float inc, float notchWidth,
         return 0.0f;
     };
 
-    if (w < 0.004f) {
+    if (pureSq) {
         float y = (phase < 0.5f) ? 1.0f : -1.0f;
         y += edgeBlepAt(0.0f, +1.0f);
         y += edgeBlepAt(0.5f, -1.0f);
         return y;
     }
 
-    const float e1 = 0.25f - 0.5f * w;
-    const float e2 = 0.25f + 0.5f * w;
-    const float e3 = 0.75f - 0.5f * w;
-    const float e4 = 0.75f + 0.5f * w;
-
-    float y = -1.0f;
-    if (phase < e1) y = 1.0f;
-    else if (phase < e2) y = -1.0f;
-    else if (phase < 0.5f) y = 1.0f;
-    else if (phase < e3) y = -1.0f;
-    else if (phase < e4) y = 1.0f;
-
+    float y = evalSplitPulseRawPrecomp(phase, false, e1, e2, e3, e4);
     y += edgeBlepAt(0.0f, +1.0f);
     y += edgeBlepAt(e1,   -1.0f);
     y += edgeBlepAt(e2,   +1.0f);
@@ -270,24 +806,6 @@ inline float evalSplitPulseSquare(float phase, float inc, float notchWidth,
     y += edgeBlepAt(e3,   +1.0f);
     y += edgeBlepAt(e4,   -1.0f);
     return y;
-}
-
-inline float evalSplitPulseRaw(float phase, float notchWidth) noexcept
-{
-    const float w = std::clamp(notchWidth, 0.0f, 0.30f);
-    if (w < 0.004f) {
-        return (phase < 0.5f) ? 1.0f : -1.0f;
-    }
-    const float e1 = 0.25f - 0.5f * w;
-    const float e2 = 0.25f + 0.5f * w;
-    const float e3 = 0.75f - 0.5f * w;
-    const float e4 = 0.75f + 0.5f * w;
-    if (phase < e1) return 1.0f;
-    if (phase < e2) return -1.0f;
-    if (phase < 0.5f) return 1.0f;
-    if (phase < e3) return -1.0f;
-    if (phase < e4) return 1.0f;
-    return -1.0f;
 }
 
 } // namespace
@@ -311,6 +829,7 @@ ChordMemory::ChordMemory()
 Dm12Engine::Dm12Engine()
 {
     program_ = Dm12Program::initProgram();
+    rebuildModMatrixCache();
     resetTuningTo12Tet(440.0, 0.0);
 
     uint32_t dispRng = 0xD15EA5E5u;
@@ -462,6 +981,7 @@ void Dm12Engine::loadProgram(const Dm12Program &program)
     const bool arpWasOn = program_.get(P_ARP_ON) != 0;
     const uint8_t prevPolyMode = program_.get(P_POLY_MODE);
     program_ = program;
+    rebuildModMatrixCache();
     unisonVoicesOverride_ = 0;
     unisonSmoothSnap_ = true;
     if (arpWasOn) {
@@ -480,6 +1000,10 @@ void Dm12Engine::setParam(int offset, uint8_t value) noexcept
     }
     const uint8_t prev = program_.get(offset);
     program_.set(offset, value);
+
+    if (offset >= P_MOD1_SRC && offset <= P_MOD8_DEP) {
+        rebuildModMatrixCache();
+    }
 
     if (offset == P_ARP_ON && prev != 0 && value == 0) {
         stopArpActiveNotes(blockSampleOffset_);
@@ -1821,22 +2345,6 @@ void Dm12Engine::handleMidiCc(int cc, int value, int midiChannel)
     }
 }
 
-float Dm12Engine::polyBlep(float t, float dt) noexcept
-{
-    if (dt <= 0.0f) {
-        return 0.0f;
-    }
-    if (t < dt) {
-        const float x = t / dt;
-        return x + x - x * x - 1.0f;
-    }
-    if (t > 1.0f - dt) {
-        const float x = (t - 1.0f) / dt;
-        return x * x + x + x + 1.0f;
-    }
-    return 0.0f;
-}
-
 float Dm12Engine::warpCurve(float t, float curveNorm) noexcept
 {
     const float u = std::clamp(t, 0.0f, 1.0f);
@@ -2044,7 +2552,7 @@ float Dm12Engine::advanceLfo(LfoState &lfo, int lfoIdx, float dt, float rateMod,
         lfo.delayPhase = 1.0f;
         lfo.fadeGain = 1.0f;
     } else {
-        const float totalDelaySec = envTimeSec(delayNorm, 0.01f, 6.59f);
+        const float totalDelaySec = envTimeSecLog2(delayNorm, 0.01f, 9.36413474f);
         lfo.delayPhase = std::min(1.0f, lfo.delayPhase + dt / totalDelaySec);
         lfo.fadeGain = (lfo.delayPhase <= 0.4f) ? 0.0f : (lfo.delayPhase - 0.4f) * (1.0f / 0.6f);
     }
@@ -2130,123 +2638,205 @@ float Dm12Engine::readModSource(const Voice &v, int src, float lfo1Val, float lf
     }
 }
 
-void Dm12Engine::evaluateModMatrix(const Voice &v, float lfo1Val, float lfo2Val,
-                                   ModAccum &out) const noexcept
+void Dm12Engine::rebuildModMatrixCache() noexcept
 {
-    out = ModAccum{};
-    std::array<float, NUM_MOD_SLOTS> srcVals{};
-    std::array<float, NUM_MOD_SLOTS> depths{};
+    std::array<int, NUM_MOD_SLOTS> srcs{};
+    std::array<int, NUM_MOD_SLOTS> dsts{};
+    std::array<float, NUM_MOD_SLOTS> baseDepths{};
+    std::array<bool, NUM_MOD_SLOTS> canBeNonZero{};
 
     for (int s = 0; s < NUM_MOD_SLOTS; ++s) {
-        const int src = program_.modSource(s);
-        srcVals[static_cast<size_t>(s)] = readModSource(v, src, lfo1Val, lfo2Val);
-        depths[static_cast<size_t>(s)] = static_cast<float>(program_.modDepthSigned(s)) / 128.0f;
+        srcs[static_cast<size_t>(s)] = program_.modSource(s);
+        dsts[static_cast<size_t>(s)] = program_.modDest(s);
+        const int signedDep = program_.modDepthSigned(s);
+        baseDepths[static_cast<size_t>(s)] = static_cast<float>(signedDep) * (1.0f / 128.0f);
+        canBeNonZero[static_cast<size_t>(s)] = (signedDep != 0);
     }
 
     for (int s = 0; s < NUM_MOD_SLOTS; ++s) {
-        const int dst = program_.modDest(s);
-        if (dst >= MDST_MOD1_DEP && dst <= MDST_MOD8_DEP) {
-            const int targetSlot = dst - MDST_MOD1_DEP;
-            depths[static_cast<size_t>(targetSlot)] = std::clamp(
-                depths[static_cast<size_t>(targetSlot)] + srcVals[static_cast<size_t>(s)] * depths[static_cast<size_t>(s)],
-                -1.5f, 1.5f);
+        const int dst = dsts[static_cast<size_t>(s)];
+        if (srcs[static_cast<size_t>(s)] != MSRC_NONE && canBeNonZero[static_cast<size_t>(s)]
+            && dst >= MDST_MOD1_DEP && dst <= MDST_MOD8_DEP) {
+            canBeNonZero[static_cast<size_t>(dst - MDST_MOD1_DEP)] = true;
         }
     }
 
+    numActiveModSlots_ = 0;
+    uint8_t neededMask = 0;
     for (int s = 0; s < NUM_MOD_SLOTS; ++s) {
-        const int src = program_.modSource(s);
-        const int dst = program_.modDest(s);
-        if (src == MSRC_NONE || dst == MDST_NONE) {
+        const int src = srcs[static_cast<size_t>(s)];
+        const int dst = dsts[static_cast<size_t>(s)];
+        if (src == MSRC_NONE || dst == MDST_NONE || !canBeNonZero[static_cast<size_t>(s)]) {
             continue;
         }
         if (dst >= MDST_MOD1_DEP && dst <= MDST_FX_LAST) {
             continue;
         }
-        const float amt = srcVals[static_cast<size_t>(s)] * depths[static_cast<size_t>(s)];
-        if (amt == 0.0f) {
+        activeModSlots_[static_cast<size_t>(numActiveModSlots_++)] = {
+            static_cast<uint8_t>(s),
+            static_cast<uint8_t>(src),
+            static_cast<uint8_t>(dst),
+            baseDepths[static_cast<size_t>(s)]
+        };
+        neededMask |= static_cast<uint8_t>(1u << s);
+    }
+
+    numActiveMetaModSlots_ = 0;
+    if (numActiveModSlots_ == 0) {
+        return;
+    }
+
+    for (int s = NUM_MOD_SLOTS - 1; s >= 0; --s) {
+        const int dst = dsts[static_cast<size_t>(s)];
+        if (srcs[static_cast<size_t>(s)] != MSRC_NONE && canBeNonZero[static_cast<size_t>(s)]
+            && dst >= MDST_MOD1_DEP && dst <= MDST_MOD8_DEP) {
+            const int target = dst - MDST_MOD1_DEP;
+            if ((neededMask & (1u << target)) != 0) {
+                neededMask |= static_cast<uint8_t>(1u << s);
+            }
+        }
+    }
+
+    for (int s = 0; s < NUM_MOD_SLOTS; ++s) {
+        const int dst = dsts[static_cast<size_t>(s)];
+        if (srcs[static_cast<size_t>(s)] != MSRC_NONE && canBeNonZero[static_cast<size_t>(s)]
+            && dst >= MDST_MOD1_DEP && dst <= MDST_MOD8_DEP) {
+            const int target = dst - MDST_MOD1_DEP;
+            if ((neededMask & (1u << target)) != 0) {
+                activeMetaModSlots_[static_cast<size_t>(numActiveMetaModSlots_++)] = {
+                    static_cast<uint8_t>(s),
+                    static_cast<uint8_t>(srcs[static_cast<size_t>(s)]),
+                    static_cast<uint8_t>(target),
+                    baseDepths[static_cast<size_t>(s)]
+                };
+            }
+        }
+    }
+}
+
+void Dm12Engine::applyModDest(int dst, float amt, ModAccum &out) noexcept
+{
+    switch (dst) {
+        case MDST_LFO1_RATE:  out.lfo1Rate  += amt; break;
+        case MDST_LFO1_DELAY: out.lfo1Delay += amt; break;
+        case MDST_LFO1_SLEW:  out.lfo1Slew  += amt; break;
+        case MDST_LFO1_SHAPE: out.lfo1Shape += amt; break;
+        case MDST_LFO2_RATE:  out.lfo2Rate  += amt; break;
+        case MDST_LFO2_DELAY: out.lfo2Delay += amt; break;
+        case MDST_LFO2_SLEW:  out.lfo2Slew  += amt; break;
+        case MDST_LFO2_SHAPE: out.lfo2Shape += amt; break;
+        case MDST_OSC12_PITCH: out.osc12Pitch += amt * 24.0f; break;
+        case MDST_OSC1_PITCH:  out.osc1Pitch  += amt * 24.0f; break;
+        case MDST_OSC2_PITCH:  out.osc2Pitch  += amt * 24.0f; break;
+        case MDST_OSC1_PM_DEP: out.osc1PmDep  += amt; break;
+        case MDST_PWM_DEPTH:   out.pwmDep     += amt; break;
+        case MDST_TMOD_DEPTH:  out.tmodDep    += amt; break;
+        case MDST_OSC2_PM_DEP: out.osc2PmDep  += amt; break;
+        case MDST_PORTA_TIME:  out.portaTime  += amt; break;
+        case MDST_VCF_FREQ:    out.vcfFreq    += amt; break;
+        case MDST_VCF_RES:     out.vcfRes     += amt; break;
+        case MDST_VCF_ENV:     out.vcfEnv     += amt; break;
+        case MDST_VCF_LFO:     out.vcfLfo     += amt; break;
+        case MDST_ENV_RATES:
+            for (int e = 0; e < 3; ++e) {
+                out.envA[e] += amt;
+                out.envD[e] += amt;
+                out.envR[e] += amt;
+            }
+            break;
+        case MDST_ALL_ATK: for (int e = 0; e < 3; ++e) out.envA[e] += amt; break;
+        case MDST_ALL_DEC: for (int e = 0; e < 3; ++e) out.envD[e] += amt; break;
+        case MDST_ALL_SUS: for (int e = 0; e < 3; ++e) out.envS[e] += amt; break;
+        case MDST_ALL_REL: for (int e = 0; e < 3; ++e) out.envR[e] += amt; break;
+        case MDST_ENV1_RATES: out.envA[0] += amt; out.envD[0] += amt; out.envR[0] += amt; break;
+        case MDST_ENV2_RATES: out.envA[1] += amt; out.envD[1] += amt; out.envR[1] += amt; break;
+        case MDST_ENV3_RATES: out.envA[2] += amt; out.envD[2] += amt; out.envR[2] += amt; break;
+        case MDST_ENV1_CURVES: out.envAC[0] += amt; out.envDC[0] += amt; out.envSC[0] += amt; out.envRC[0] += amt; break;
+        case MDST_ENV2_CURVES: out.envAC[1] += amt; out.envDC[1] += amt; out.envSC[1] += amt; out.envRC[1] += amt; break;
+        case MDST_ENV3_CURVES: out.envAC[2] += amt; out.envDC[2] += amt; out.envSC[2] += amt; out.envRC[2] += amt; break;
+        case MDST_ENV1_A:  out.envA[0]  += amt; break;
+        case MDST_ENV1_D:  out.envD[0]  += amt; break;
+        case MDST_ENV1_S:  out.envS[0]  += amt; break;
+        case MDST_ENV1_R:  out.envR[0]  += amt; break;
+        case MDST_ENV1_AC: out.envAC[0] += amt; break;
+        case MDST_ENV1_DC: out.envDC[0] += amt; break;
+        case MDST_ENV1_SC: out.envSC[0] += amt; break;
+        case MDST_ENV1_RC: out.envRC[0] += amt; break;
+        case MDST_ENV2_A:  out.envA[1]  += amt; break;
+        case MDST_ENV2_D:  out.envD[1]  += amt; break;
+        case MDST_ENV2_S:  out.envS[1]  += amt; break;
+        case MDST_ENV2_R:  out.envR[1]  += amt; break;
+        case MDST_ENV2_AC: out.envAC[1] += amt; break;
+        case MDST_ENV2_DC: out.envDC[1] += amt; break;
+        case MDST_ENV2_SC: out.envSC[1] += amt; break;
+        case MDST_ENV2_RC: out.envRC[1] += amt; break;
+        case MDST_ENV3_A:  out.envA[2]  += amt; break;
+        case MDST_ENV3_D:  out.envD[2]  += amt; break;
+        case MDST_ENV3_S:  out.envS[2]  += amt; break;
+        case MDST_ENV3_R:  out.envR[2]  += amt; break;
+        case MDST_ENV3_AC: out.envAC[2] += amt; break;
+        case MDST_ENV3_DC: out.envDC[2] += amt; break;
+        case MDST_ENV3_SC: out.envSC[2] += amt; break;
+        case MDST_ENV3_RC: out.envRC[2] += amt; break;
+        case MDST_VCA_ALL:    out.vcaAll    += amt; break;
+        case MDST_VCA_ACTIVE: out.vcaActive += amt; break;
+        case MDST_VCA_ENV_DEP: out.vcaEnvDep += amt; break;
+        case MDST_PAN_SPREAD: out.panSpread += amt; break;
+        case MDST_VCA_PAN:    out.vcaPan    += amt; break;
+        case MDST_OSC2_LVL:   out.osc2Lvl   += amt; break;
+        case MDST_NOISE_LVL:  out.noiseLvl  += amt; break;
+        case MDST_HPF_FREQ:   out.hpfFreq   += amt; break;
+        case MDST_UNI_DETUNE: out.uniDetune += amt; break;
+        case MDST_OSC_DRIFT:  out.oscDrift  += amt; break;
+        case MDST_PARAM_DRIFT: out.paramDrift += amt; break;
+        case MDST_DRIFT_RATE: out.driftRate += amt; break;
+        case MDST_ARP_GATE:   out.arpGate   += amt; break;
+        case MDST_SEQ_SLEW:   out.seqSlew   += amt; break;
+        case MDST_OSC12_FINE: out.osc12Fine += amt * 2.0f; break;
+        case MDST_OSC1_FINE:  out.osc1Fine  += amt * 2.0f; break;
+        case MDST_OSC2_FINE:  out.osc2Fine  += amt * 2.0f; break;
+        default: break;
+    }
+}
+
+void Dm12Engine::evaluateModMatrix(const Voice &v, float lfo1Val, float lfo2Val,
+                                   ModAccum &out) const noexcept
+{
+    out = ModAccum{};
+    if (numActiveMetaModSlots_ == 0) {
+        for (int i = 0; i < numActiveModSlots_; ++i) {
+            const auto &ms = activeModSlots_[static_cast<size_t>(i)];
+            const float amt = readModSource(v, ms.src, lfo1Val, lfo2Val) * ms.baseDepth;
+            if (amt != 0.0f) {
+                applyModDest(ms.dst, amt, out);
+            }
+        }
+        return;
+    }
+
+    std::array<float, NUM_MOD_SLOTS> depths{};
+    for (int i = 0; i < numActiveMetaModSlots_; ++i) {
+        const auto &ms = activeMetaModSlots_[static_cast<size_t>(i)];
+        depths[ms.slot] = ms.baseDepth;
+    }
+    for (int i = 0; i < numActiveModSlots_; ++i) {
+        const auto &ms = activeModSlots_[static_cast<size_t>(i)];
+        depths[ms.slot] = ms.baseDepth;
+    }
+    for (int i = 0; i < numActiveMetaModSlots_; ++i) {
+        const auto &ms = activeMetaModSlots_[static_cast<size_t>(i)];
+        const float srcVal = readModSource(v, ms.src, lfo1Val, lfo2Val);
+        depths[ms.dst] = std::clamp(depths[ms.dst] + srcVal * depths[ms.slot], -1.5f, 1.5f);
+    }
+    for (int i = 0; i < numActiveModSlots_; ++i) {
+        const auto &ms = activeModSlots_[static_cast<size_t>(i)];
+        const float dep = depths[ms.slot];
+        if (dep == 0.0f) {
             continue;
         }
-
-        switch (dst) {
-            case MDST_LFO1_RATE:  out.lfo1Rate  += amt; break;
-            case MDST_LFO1_DELAY: out.lfo1Delay += amt; break;
-            case MDST_LFO1_SLEW:  out.lfo1Slew  += amt; break;
-            case MDST_LFO1_SHAPE: out.lfo1Shape += amt; break;
-            case MDST_LFO2_RATE:  out.lfo2Rate  += amt; break;
-            case MDST_LFO2_DELAY: out.lfo2Delay += amt; break;
-            case MDST_LFO2_SLEW:  out.lfo2Slew  += amt; break;
-            case MDST_LFO2_SHAPE: out.lfo2Shape += amt; break;
-            case MDST_OSC12_PITCH: out.osc12Pitch += amt * 24.0f; break;
-            case MDST_OSC1_PITCH:  out.osc1Pitch  += amt * 24.0f; break;
-            case MDST_OSC2_PITCH:  out.osc2Pitch  += amt * 24.0f; break;
-            case MDST_OSC1_PM_DEP: out.osc1PmDep  += amt; break;
-            case MDST_PWM_DEPTH:   out.pwmDep     += amt; break;
-            case MDST_TMOD_DEPTH:  out.tmodDep    += amt; break;
-            case MDST_OSC2_PM_DEP: out.osc2PmDep  += amt; break;
-            case MDST_PORTA_TIME:  out.portaTime  += amt; break;
-            case MDST_VCF_FREQ:    out.vcfFreq    += amt; break;
-            case MDST_VCF_RES:     out.vcfRes     += amt; break;
-            case MDST_VCF_ENV:     out.vcfEnv     += amt; break;
-            case MDST_VCF_LFO:     out.vcfLfo     += amt; break;
-            case MDST_ENV_RATES:
-                for (int e = 0; e < 3; ++e) {
-                    out.envA[e] += amt;
-                    out.envD[e] += amt;
-                    out.envR[e] += amt;
-                }
-                break;
-            case MDST_ALL_ATK: for (int e = 0; e < 3; ++e) out.envA[e] += amt; break;
-            case MDST_ALL_DEC: for (int e = 0; e < 3; ++e) out.envD[e] += amt; break;
-            case MDST_ALL_SUS: for (int e = 0; e < 3; ++e) out.envS[e] += amt; break;
-            case MDST_ALL_REL: for (int e = 0; e < 3; ++e) out.envR[e] += amt; break;
-            case MDST_ENV1_RATES: out.envA[0] += amt; out.envD[0] += amt; out.envR[0] += amt; break;
-            case MDST_ENV2_RATES: out.envA[1] += amt; out.envD[1] += amt; out.envR[1] += amt; break;
-            case MDST_ENV3_RATES: out.envA[2] += amt; out.envD[2] += amt; out.envR[2] += amt; break;
-            case MDST_ENV1_CURVES: out.envAC[0] += amt; out.envDC[0] += amt; out.envSC[0] += amt; out.envRC[0] += amt; break;
-            case MDST_ENV2_CURVES: out.envAC[1] += amt; out.envDC[1] += amt; out.envSC[1] += amt; out.envRC[1] += amt; break;
-            case MDST_ENV3_CURVES: out.envAC[2] += amt; out.envDC[2] += amt; out.envSC[2] += amt; out.envRC[2] += amt; break;
-            case MDST_ENV1_A:  out.envA[0]  += amt; break;
-            case MDST_ENV1_D:  out.envD[0]  += amt; break;
-            case MDST_ENV1_S:  out.envS[0]  += amt; break;
-            case MDST_ENV1_R:  out.envR[0]  += amt; break;
-            case MDST_ENV1_AC: out.envAC[0] += amt; break;
-            case MDST_ENV1_DC: out.envDC[0] += amt; break;
-            case MDST_ENV1_SC: out.envSC[0] += amt; break;
-            case MDST_ENV1_RC: out.envRC[0] += amt; break;
-            case MDST_ENV2_A:  out.envA[1]  += amt; break;
-            case MDST_ENV2_D:  out.envD[1]  += amt; break;
-            case MDST_ENV2_S:  out.envS[1]  += amt; break;
-            case MDST_ENV2_R:  out.envR[1]  += amt; break;
-            case MDST_ENV2_AC: out.envAC[1] += amt; break;
-            case MDST_ENV2_DC: out.envDC[1] += amt; break;
-            case MDST_ENV2_SC: out.envSC[1] += amt; break;
-            case MDST_ENV2_RC: out.envRC[1] += amt; break;
-            case MDST_ENV3_A:  out.envA[2]  += amt; break;
-            case MDST_ENV3_D:  out.envD[2]  += amt; break;
-            case MDST_ENV3_S:  out.envS[2]  += amt; break;
-            case MDST_ENV3_R:  out.envR[2]  += amt; break;
-            case MDST_ENV3_AC: out.envAC[2] += amt; break;
-            case MDST_ENV3_DC: out.envDC[2] += amt; break;
-            case MDST_ENV3_SC: out.envSC[2] += amt; break;
-            case MDST_ENV3_RC: out.envRC[2] += amt; break;
-            case MDST_VCA_ALL:    out.vcaAll    += amt; break;
-            case MDST_VCA_ACTIVE: out.vcaActive += amt; break;
-            case MDST_VCA_ENV_DEP: out.vcaEnvDep += amt; break;
-            case MDST_PAN_SPREAD: out.panSpread += amt; break;
-            case MDST_VCA_PAN:    out.vcaPan    += amt; break;
-            case MDST_OSC2_LVL:   out.osc2Lvl   += amt; break;
-            case MDST_NOISE_LVL:  out.noiseLvl  += amt; break;
-            case MDST_HPF_FREQ:   out.hpfFreq   += amt; break;
-            case MDST_UNI_DETUNE: out.uniDetune += amt; break;
-            case MDST_OSC_DRIFT:  out.oscDrift  += amt; break;
-            case MDST_PARAM_DRIFT: out.paramDrift += amt; break;
-            case MDST_DRIFT_RATE: out.driftRate += amt; break;
-            case MDST_ARP_GATE:   out.arpGate   += amt; break;
-            case MDST_SEQ_SLEW:   out.seqSlew   += amt; break;
-            case MDST_OSC12_FINE: out.osc12Fine += amt * 2.0f; break;
-            case MDST_OSC1_FINE:  out.osc1Fine  += amt * 2.0f; break;
-            case MDST_OSC2_FINE:  out.osc2Fine  += amt * 2.0f; break;
-            default: break;
+        const float amt = readModSource(v, ms.src, lfo1Val, lfo2Val) * dep;
+        if (amt != 0.0f) {
+            applyModDest(ms.dst, amt, out);
         }
     }
 }
@@ -2611,7 +3201,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
     const bool vcf2Pole = program_.get(P_VCF_2POLE) != 0;
 
     const float vcaLvlDb = (static_cast<float>(program_.get(P_VCA_LEVEL)) / 255.0f) * 18.0f - 12.0f;
-    const float vcaLvlGain = std::pow(10.0f, vcaLvlDb * (1.0f / 20.0f));
+    const float vcaLvlGain = fastExp2f(vcaLvlDb * 0.166096405f);
     const float vcaEnvDepBase = static_cast<float>(program_.get(P_VCA_ENV_DEPTH)) / 255.0f;
     const float vcaVelSens = static_cast<float>(program_.get(P_VCA_VEL_SENS)) / 255.0f;
     const float panSpreadTarget = (static_cast<float>(program_.get(P_VCA_PAN_SPREAD)) - 128.0f) / 127.0f;
@@ -2644,6 +3234,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
     std::array<float, kCtrlRateStride * 4> osMainL{}, osMainR{};
     std::array<float, kCtrlRateStride * 4> osAux1L{}, osAux1R{};
     std::array<float, kCtrlRateStride * 4> osAux2L{}, osAux2R{};
+    const ModAccum zeroMod{};
+    VoiceBatch batch;
 
     int offset = 0;
     while (offset < numSamples) {
@@ -2698,6 +3290,44 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
         float chunkSeqSlewMod = 0.0f;
         LfoModCache accGlobalLfo1Mod{};
         LfoModCache accGlobalLfo2Mod{};
+
+        const float gateAtkCoeff = 1.0f - std::exp(-dt / 0.0015f);
+        const float gateRelCoeff = 1.0f - std::exp(-dt / 0.014f);
+        const float gateFloorStep = 2.0e-5f * std::min(1.0f, dt / 0.005f);
+        const float maxDriftHz = std::min(40.0f, 0.4f / std::max(dt, 1e-6f));
+        const bool hasActiveMods = (numActiveModSlots_ > 0);
+        const bool singleMainBus = (!hasAux1 && !hasAux2);
+        ModAccum modScratch;
+        batch.clear();
+
+        auto flushBatch = [&]() noexcept {
+            if (batch.count <= 0) {
+                return;
+            }
+            processVoiceBatch(batch, osChunk, osInvSampleRate, singleMainBus, osMainL.data(), osMainR.data());
+            for (int l = 0; l < batch.count; ++l) {
+                auto &bv = voices_[static_cast<size_t>(batch.voiceIdx[l])];
+                bv.vcf.s1 = flushDenormal(batch.s1[l]);
+                bv.vcf.s2 = flushDenormal(batch.s2[l]);
+                bv.vcf.s3 = flushDenormal(batch.s3[l]);
+                bv.vcf.s4 = flushDenormal(batch.s4[l]);
+                bv.stealFade = batch.stealFade[l];
+                bv.declickL = flushDenormal(batch.declickL[l]);
+                bv.declickR = flushDenormal(batch.declickR[l]);
+                bv.lastSampleL = batch.lastSampleL[l];
+                bv.lastSampleR = batch.lastSampleR[l];
+                if (batch.filterBody[l]) {
+                    bv.body.gain = batch.bodyGain[l];
+                    bv.body.band = batch.bodyBand[l];
+                    bv.body.low = batch.bodyLow[l];
+                    if (batch.anyBodyDual) {
+                        bv.body.subBand = batch.bodySubBand[l];
+                        bv.body.subLow = batch.bodySubLow[l];
+                    }
+                }
+            }
+            batch.clear();
+        };
 
         for (int vi = 0; vi < MAX_VOICES; ++vi) {
             auto &v = voices_[static_cast<size_t>(vi)];
@@ -2755,33 +3385,49 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     : 0.0f;
             }
 
-            // Evaluate 8-slot Modulation Matrix ONCE per chunk
-            ModAccum mod;
-            evaluateModMatrix(v, lfo1Val, lfo2Val, mod);
-            chunkHpfMod += mod.hpfFreq;
-            chunkArpGateMod += mod.arpGate;
-            chunkSeqSlewMod += mod.seqSlew;
+            // Evaluate 8-slot Modulation Matrix ONCE per chunk (skipped when 0 slots active)
+            if (hasActiveMods) {
+                evaluateModMatrix(v, lfo1Val, lfo2Val, modScratch);
+                chunkHpfMod += modScratch.hpfFreq;
+                chunkArpGateMod += modScratch.arpGate;
+                chunkSeqSlewMod += modScratch.seqSlew;
 
-            // Cache LFO modulations for next chunk (1.0x exact LFO speed!)
-            v.lastLfo1Mod = {mod.lfo1Rate, mod.lfo1Delay, mod.lfo1Slew, mod.lfo1Shape};
-            v.lastLfo2Mod = {mod.lfo2Rate, mod.lfo2Delay, mod.lfo2Slew, mod.lfo2Shape};
-            accGlobalLfo1Mod.rate += mod.lfo1Rate;
-            accGlobalLfo1Mod.delay += mod.lfo1Delay;
-            accGlobalLfo1Mod.slew += mod.lfo1Slew;
-            accGlobalLfo1Mod.shape += mod.lfo1Shape;
-            accGlobalLfo2Mod.rate += mod.lfo2Rate;
-            accGlobalLfo2Mod.delay += mod.lfo2Delay;
-            accGlobalLfo2Mod.slew += mod.lfo2Slew;
-            accGlobalLfo2Mod.shape += mod.lfo2Shape;
+                v.lastLfo1Mod = {modScratch.lfo1Rate, modScratch.lfo1Delay, modScratch.lfo1Slew, modScratch.lfo1Shape};
+                v.lastLfo2Mod = {modScratch.lfo2Rate, modScratch.lfo2Delay, modScratch.lfo2Slew, modScratch.lfo2Shape};
+                accGlobalLfo1Mod.rate += modScratch.lfo1Rate;
+                accGlobalLfo1Mod.delay += modScratch.lfo1Delay;
+                accGlobalLfo1Mod.slew += modScratch.lfo1Slew;
+                accGlobalLfo1Mod.shape += modScratch.lfo1Shape;
+                accGlobalLfo2Mod.rate += modScratch.lfo2Rate;
+                accGlobalLfo2Mod.delay += modScratch.lfo2Delay;
+                accGlobalLfo2Mod.slew += modScratch.lfo2Slew;
+                accGlobalLfo2Mod.shape += modScratch.lfo2Shape;
+            } else {
+                v.lastLfo1Mod = LfoModCache{};
+                v.lastLfo2Mod = LfoModCache{};
+            }
+            const ModAccum &mod = hasActiveMods ? modScratch : zeroMod;
 
             // Analog voice & parameter drift (0 = 25-50 ms fast, 255 = 2.5-5.0 s slow)
-            const float dRateHz = driftRateHz(driftRateBase + mod.driftRate, dt);
-            v.driftPhase1 = wrapUnit(v.driftPhase1 + dRateHz * dt);
-            v.driftPhase2 = wrapUnit(v.driftPhase2 + dRateHz * 0.713f * dt);
-            v.driftPhase3 = wrapUnit(v.driftPhase3 + dRateHz * 0.8264f * dt);
-            v.driftPhase4 = wrapUnit(v.driftPhase4 + dRateHz * 0.5f * dt);
-            v.driftPitch = std::sin(v.driftPhase1 * kTwoPi) * 0.65f + std::sin(v.driftPhase3 * kTwoPi) * 0.35f;
-            v.driftParam = std::cos(v.driftPhase2 * kTwoPi) * 0.7f + std::sin(v.driftPhase4 * kTwoPi) * 0.3f;
+            const float effVoiceDrift = std::clamp(voiceDriftBase + mod.oscDrift, 0.0f, 1.0f);
+            const float effParamDrift = std::clamp(paramDriftBase + mod.paramDrift, 0.0f, 1.0f);
+            float vDriftSt = 0.0f;
+            float pDriftAmt = 0.0f;
+            if (effVoiceDrift > 0.0f || effParamDrift > 0.0f) {
+                const float dRateHz = driftRateHz(driftRateBase + mod.driftRate, maxDriftHz);
+                v.driftPhase1 = wrapUnit(v.driftPhase1 + dRateHz * dt);
+                v.driftPhase2 = wrapUnit(v.driftPhase2 + dRateHz * 0.713f * dt);
+                v.driftPhase3 = wrapUnit(v.driftPhase3 + dRateHz * 0.8264f * dt);
+                v.driftPhase4 = wrapUnit(v.driftPhase4 + dRateHz * 0.5f * dt);
+                if (effVoiceDrift > 0.0f) {
+                    v.driftPitch = std::sin(v.driftPhase1 * kTwoPi) * 0.65f + std::sin(v.driftPhase3 * kTwoPi) * 0.35f;
+                    vDriftSt = effVoiceDrift * v.driftPitch * 0.20f;
+                }
+                if (effParamDrift > 0.0f) {
+                    v.driftParam = std::cos(v.driftPhase2 * kTwoPi) * 0.7f + std::sin(v.driftPhase4 * kTwoPi) * 0.3f;
+                    pDriftAmt = effParamDrift * v.driftParam;
+                }
+            }
 
             // Auto-trigger envelopes from LFO1 / LFO2 (both Poly & Phase-Spread use voice wrap!) / CtrlSeq
             auto checkAutoTrig = [&](EnvState &env, int envIdx) {
@@ -2800,15 +3446,13 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             checkAutoTrig(v.env3, 2);
 
             const float dispersion = analog ? 0.0f : vintageDrift_;
-            const float pDriftAmt = std::clamp(paramDriftBase + mod.paramDrift, 0.0f, 1.0f) * v.driftParam;
             const float env1 = advanceEnvelope(v.env1, 0, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
             const float env2 = advanceEnvelope(v.env2, 1, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
             const float env3 = advanceEnvelope(v.env3, 2, v.gate, dt, mod, pDriftAmt, v.dispEnvScale, card, analogVintage);
 
-            const float gateTau = v.gate ? 0.0015f : 0.014f;
-            v.gateEnv += ((v.gate ? 1.0f : 0.0f) - v.gateEnv) * (1.0f - std::exp(-dt / gateTau));
+            v.gateEnv += ((v.gate ? 1.0f : 0.0f) - v.gateEnv) * (v.gate ? gateAtkCoeff : gateRelCoeff);
             if (!v.gate && v.gateEnv < 2.0e-5f) {
-                v.gateEnv = std::max(0.0f, v.gateEnv - 2.0e-5f * std::min(1.0f, dt / 0.005f));
+                v.gateEnv = std::max(0.0f, v.gateEnv - gateFloorStep);
             }
 
             const float effVcaEnvDep = std::clamp(vcaEnvDepBase + mod.vcaEnvDep, 0.0f, 1.0f);
@@ -2842,7 +3486,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     cur = v.targetNote;
                     return;
                 }
-                const float timeSec = envTimeSec(effPorta, 0.008f, 10.0f) * balScale;
+                const float timeSec = envTimeSecLog2(effPorta, 0.008f, 10.28771238f) * balScale;
                 if (portaMode == 2 || portaMode == 3) {
                     const float step = (12.0f / timeSec) * dt;
                     if (cur < v.targetNote) cur = std::min<double>(v.targetNote, cur + step);
@@ -2880,7 +3524,6 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                                          : 2.0f * static_cast<float>(v.unisonIndex) / static_cast<float>(v.unisonCount - 1) - 1.0f;
                 uniDetuneSt = pos * effDetune * 0.50f;
             }
-            const float vDriftSt = std::clamp(voiceDriftBase + mod.oscDrift, 0.0f, 1.0f) * v.driftPitch * 0.20f;
 
             auto evalPitchModSrc = [&](int sel) -> float {
                 switch (sel) {
@@ -2935,6 +3578,8 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
             const float freq2 = std::clamp(midiNoteToHz(note2), 8.0f, osSampleRate * 0.45f);
             const float inc1 = freq1 * osInvSampleRate;
             const float inc2 = freq2 * osInvSampleRate;
+            const float invInc1 = (inc1 > 1e-12f) ? (1.0f / inc1) : 0.0f;
+            const float invInc2 = (inc2 > 1e-12f) ? (1.0f / inc2) : 0.0f;
             v.lastHz1 = freq1;
             v.lastHz2 = freq2;
 
@@ -2988,7 +3633,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                                                 : (v.dispVcfOct * dispersion);
             const float modOct = mod.vcfFreq * 7.0f + pDriftAmt * 0.25f + vcfCardTrimOct + mpeSlideOct;
 
-            const float cutoffHz = std::clamp(kVcfMinHz * std::exp2(baseCutOct + kybdOct + envOct + lfoOct + pbOct + modOct),
+            const float cutoffHz = std::clamp(kVcfMinHz * fastExp2f(baseCutOct + kybdOct + envOct + lfoOct + pbOct + modOct),
                                               18.0f, std::min(21500.0f, osSampleRate * 0.44f));
             const float targetSmallG = std::tan(kPi * cutoffHz * osInvSampleRate);
             const float targetG = targetSmallG / (1.0f + targetSmallG);
@@ -3076,41 +3721,52 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                 dstR = osAux2R.data();
             }
 
-            // Sample-rate (1x / 2x / 4x) inner loop with per-sample linear interpolation of G, g, gainL, gainR
-            for (int n = 0; n < osChunk; ++n) {
-                const float frac = static_cast<float>(n + 1) * invOsChunk;
-                const float G = startG + (targetG - startG) * frac;
-                const float g = startSmallG + (targetSmallG - startSmallG) * frac;
-                const float poleMix = startPoleMix + (nextPoleMix - startPoleMix) * frac;
-                const float gL = startGainL + (targetGainL - startGainL) * frac;
-                const float gR = startGainR + (targetGainR - startGainR) * frac;
-                const float gLoL = startLoGainL + (targetLoGainL - startLoGainL) * frac;
-                const float gLoR = startLoGainR + (targetLoGainR - startLoGainR) * frac;
+            // Stage A: render oscillator + noise + excitation samples for this lane (0 divisions)
+            const int lane = batch.count;
+            const bool osc1Active = osc1SawEn || osc1PulseEn || oscSyncEn;
+            const bool osc2Audible = (effOsc2Lvl > 0.001f);
+            const bool hasNoise = (effNoiseLvl > 0.001f);
+            const float noiseScale = effNoiseLvl * 1.25f;
+            const bool highResExc = (k4 > 3.8f);
+            const float staticExc = 1e-6f * ((vi & 1) ? 1.0f : -1.0f);
+            const float osc1MixGain = ((osc1SawEn && osc1PulseEn) ? (0.65f * 0.68f) : 0.65f) * 1.15f;
+            const float osc2MixGain = effOsc2Lvl * 0.60f * 1.15f;
+            const float pulseDcOffset = 2.0f * pulseWidth - 1.0f;
 
-                v.osc1Phase += inc1;
+            const float splitW = std::clamp(notchWidth, 0.0f, 0.30f);
+            const bool splitPureSq = (splitW < 0.004f);
+            const float splitE1 = 0.25f - 0.5f * splitW;
+            const float splitE2 = 0.25f + 0.5f * splitW;
+            const float splitE3 = 0.75f - 0.5f * splitW;
+            const float splitE4 = 0.75f + 0.5f * splitW;
+            const float splitMinGap = splitPureSq ? 0.5f : std::min(splitE1, 0.5f * splitW);
+            const bool canFastSplit = (inc2 > 1e-12f) && (inc2 < splitMinGap);
+
+            for (int n = 0; n < osChunk; ++n) {
+                float osc1 = 0.0f;
                 bool osc1Wrapped = false;
                 float wrapFrac = 0.0f;
-                if (v.osc1Phase >= 1.0f) {
+                v.osc1Phase += inc1;
+                if (osc1Active) {
+                    if (v.osc1Phase >= 1.0f) {
+                        v.osc1Phase -= 1.0f;
+                        osc1Wrapped = true;
+                        wrapFrac = (inc1 > 1e-7f) ? std::clamp(v.osc1Phase * invInc1, 0.0f, 1.0f) : 0.0f;
+                    }
+                    if (osc1SawEn) {
+                        osc1 += (2.0f * v.osc1Phase - 1.0f) - polyBlepInv(v.osc1Phase, inc1, invInc1);
+                    }
+                    if (osc1PulseEn) {
+                        float p = (v.osc1Phase < pulseWidth) ? 1.0f : -1.0f;
+                        p += polyBlepInv(v.osc1Phase, inc1, invInc1);
+                        float pwPhase = v.osc1Phase - pulseWidth;
+                        if (pwPhase < 0.0f) pwPhase += 1.0f;
+                        p -= polyBlepInv(pwPhase, inc1, invInc1);
+                        p -= pulseDcOffset;
+                        osc1 += p * 0.85f;
+                    }
+                } else if (v.osc1Phase >= 1.0f) {
                     v.osc1Phase -= 1.0f;
-                    osc1Wrapped = true;
-                    wrapFrac = (inc1 > 1e-7f) ? std::clamp(v.osc1Phase / inc1, 0.0f, 1.0f) : 0.0f;
-                }
-
-                float osc1 = 0.0f;
-                if (osc1SawEn) {
-                    osc1 += (2.0f * v.osc1Phase - 1.0f) - polyBlep(v.osc1Phase, inc1);
-                }
-                if (osc1PulseEn) {
-                    float p = (v.osc1Phase < pulseWidth) ? 1.0f : -1.0f;
-                    p += polyBlep(v.osc1Phase, inc1);
-                    float pwPhase = v.osc1Phase - pulseWidth;
-                    if (pwPhase < 0.0f) pwPhase += 1.0f;
-                    p -= polyBlep(pwPhase, inc1);
-                    p -= (2.0f * pulseWidth - 1.0f);
-                    osc1 += p * 0.85f;
-                }
-                if (osc1SawEn && osc1PulseEn) {
-                    osc1 *= 0.68f;
                 }
 
                 float osc2 = 0.0f;
@@ -3124,31 +3780,30 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                     if (prePhase >= 1.0f) {
                         prePhase -= std::floor(prePhase);
                     }
-                    if (effOsc2Lvl > 0.001f) {
+                    if (osc2Audible) {
                         if (inc2 > 1e-12f) {
                             auto addPreSyncEdge = [&](float edge, float dir) noexcept {
                                 const float ePos = (edge > prev2) ? edge : (edge + 1.0f);
                                 if (ePos <= prePhaseRaw) {
-                                    const float t = (ePos - prev2) / inc2;
+                                    const float t = (ePos - prev2) * invInc2;
                                     if (t < 1.0f) {
                                         syncStepCorr -= dir * t * t;
                                     }
                                 }
                             };
-                            const float w = std::clamp(notchWidth, 0.0f, 0.30f);
                             addPreSyncEdge(0.0f, +1.0f);
-                            if (w < 0.004f) {
+                            if (splitPureSq) {
                                 addPreSyncEdge(0.5f, -1.0f);
                             } else {
-                                addPreSyncEdge(0.25f - 0.5f * w, -1.0f);
-                                addPreSyncEdge(0.25f + 0.5f * w, +1.0f);
-                                addPreSyncEdge(0.5f,             -1.0f);
-                                addPreSyncEdge(0.75f - 0.5f * w, +1.0f);
-                                addPreSyncEdge(0.75f + 0.5f * w, -1.0f);
+                                addPreSyncEdge(splitE1, -1.0f);
+                                addPreSyncEdge(splitE2, +1.0f);
+                                addPreSyncEdge(0.5f,    -1.0f);
+                                addPreSyncEdge(splitE3, +1.0f);
+                                addPreSyncEdge(splitE4, -1.0f);
                             }
                         }
-                        const float preVal = evalSplitPulseRaw(prePhase, notchWidth);
-                        const float jump = 1.0f - preVal; // post-reset phase 0+ is +1.0
+                        const float preVal = evalSplitPulseRawPrecomp(prePhase, splitPureSq, splitE1, splitE2, splitE3, splitE4);
+                        const float jump = 1.0f - preVal;
                         if (std::abs(jump) > 0.01f) {
                             syncStepCorr -= 0.5f * jump * dBefore * dBefore;
                         }
@@ -3161,85 +3816,140 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
                         v.osc2Phase -= 1.0f;
                     }
                 }
-                if (effOsc2Lvl > 0.001f) {
+                if (osc2Audible) {
                     float maxLook = 1.0f;
                     if (oscSyncEn && inc1 > 1e-7f && (v.osc1Phase + inc1) >= 1.0f) {
-                        const float dNext = std::clamp((1.0f - v.osc1Phase) / inc1, 0.0f, 1.0f);
+                        const float dNext = std::clamp((1.0f - v.osc1Phase) * invInc1, 0.0f, 1.0f);
                         const float wNext = 1.0f - dNext;
                         maxLook = dNext;
                         float preNext = v.osc2Phase + dNext * inc2;
                         if (preNext >= 1.0f) preNext -= std::floor(preNext);
-                        const float jumpNext = 1.0f - evalSplitPulseRaw(preNext, notchWidth);
+                        const float jumpNext = 1.0f - evalSplitPulseRawPrecomp(preNext, splitPureSq, splitE1, splitE2, splitE3, splitE4);
                         if (std::abs(jumpNext) > 0.01f) {
                             syncStepCorr += 0.5f * jumpNext * wNext * wNext;
                         }
                     }
-                    osc2 = evalSplitPulseSquare(v.osc2Phase, inc2, notchWidth, osc2Synced, maxLook) + syncStepCorr;
+                    if (canFastSplit && !osc2Synced && maxLook == 1.0f) {
+                        const float ph = v.osc2Phase;
+                        float rawY;
+                        float edgeL;
+                        float edgeR;
+                        if (splitPureSq) {
+                            if (ph < 0.5f) {
+                                rawY = 1.0f; edgeL = 0.0f; edgeR = 0.5f;
+                            } else {
+                                rawY = -1.0f; edgeL = 0.5f; edgeR = 1.0f;
+                            }
+                        } else if (ph < 0.5f) {
+                            if (ph < splitE1) {
+                                rawY = 1.0f; edgeL = 0.0f; edgeR = splitE1;
+                            } else if (ph < splitE2) {
+                                rawY = -1.0f; edgeL = splitE1; edgeR = splitE2;
+                            } else {
+                                rawY = 1.0f; edgeL = splitE2; edgeR = 0.5f;
+                            }
+                        } else {
+                            if (ph < splitE3) {
+                                rawY = -1.0f; edgeL = 0.5f; edgeR = splitE3;
+                            } else if (ph < splitE4) {
+                                rawY = 1.0f; edgeL = splitE3; edgeR = splitE4;
+                            } else {
+                                rawY = -1.0f; edgeL = splitE4; edgeR = 1.0f;
+                            }
+                        }
+                        float y = rawY;
+                        const float tL = ph - edgeL;
+                        if (tL < inc2) {
+                            const float x = tL * invInc2;
+                            y += rawY * (x + x - x * x - 1.0f);
+                        }
+                        const float tR = edgeR - ph;
+                        if (tR < inc2) {
+                            const float ahead = tR * invInc2;
+                            y -= rawY * (ahead * ahead - ahead - ahead + 1.0f);
+                        }
+                        osc2 = y + syncStepCorr;
+                    } else {
+                        osc2 = evalSplitPulseSquareFallback(v.osc2Phase, inc2, invInc2, splitPureSq,
+                                                            splitE1, splitE2, splitE3, splitE4,
+                                                            osc2Synced, maxLook) + syncStepCorr;
+                    }
                 }
 
-                const float noise = (effNoiseLvl > 0.001f) ? nextNoiseSample(v) * effNoiseLvl * 1.25f : 0.0f;
-                const float oscMix = fastTanh((osc1 * 0.65f + osc2 * effOsc2Lvl * 0.60f) * 1.15f);
-                const float exc = (k4 > 3.8f) ? (randBipolar(v.rng) * 1e-4f)
-                                              : (1e-6f * (static_cast<float>((vi & 1) ? 1 : -1)));
-                const float mix = oscMix + noise + exc;
-
-                float u = mix;
-                if (k4 > 1e-4f) {
-                    const float G2 = G * G;
-                    const float G3 = G2 * G;
-                    const float G4 = G2 * G2;
-                    const float S = (1.0f - G) * (G3 * v.vcf.s1 + G2 * v.vcf.s2 + G * v.vcf.s3 + v.vcf.s4);
-                    float y4Est = (G4 * mix + S) / (1.0f + k4 * G4);
-                    y4Est -= (y4Est - G4 * (mix - k4 * fastTanh(y4Est)) - S) / (1.0f + k4 * G4 * fastTanhDeriv(y4Est));
-                    y4Est -= (y4Est - G4 * (mix - k4 * fastTanh(y4Est)) - S) / (1.0f + k4 * G4 * fastTanhDeriv(y4Est));
-                    u = mix - k4 * fastTanh(y4Est);
-                }
-
-                const float y1 = solveOtaStage(u, v.vcf.s1, g);
-                const float y2 = solveOtaStage(y1, v.vcf.s2, g);
-                const float y3 = solveOtaStage(y2, v.vcf.s3, g);
-                const float y4 = solveOtaStage(y3, v.vcf.s4, g);
-
-                const float y4Out = y4 * (1.0f + resCurve * 0.55f);
-                const float y2Out = y2 * (1.0f - resCurve * 0.20f);
-                const float filtOut = y4Out + (y2Out - y4Out) * poleMix;
-
-                if (v.stealFade < 1.0f) {
-                    v.stealFade = std::min(1.0f, v.stealFade + osInvSampleRate * 500.0f);
-                }
-                const float postVcf = kVcaHeadroom * fastTanh(filtOut * v.stealFade * kInvVcaHeadroom);
-                float outVoiceL = 0.0f;
-                float outVoiceR = 0.0f;
-                if (filterBody) {
-                    float lowWeighted = 0.0f;
-                    const float hi = v.body.processSplit(postVcf, lowWeighted);
-                    outVoiceL = hi * gL + lowWeighted * gLoL;
-                    outVoiceR = hi * gR + lowWeighted * gLoR;
-                } else {
-                    outVoiceL = postVcf * gL;
-                    outVoiceR = postVcf * gR;
-                }
-                v.lastSampleL = outVoiceL;
-                v.lastSampleR = outVoiceR;
-                if (std::max(std::abs(v.declickL), std::abs(v.declickR)) > 1e-7f) {
-                    const float declickDecay = 1.0f - std::min(0.25f, osInvSampleRate * 950.0f);
-                    outVoiceL += v.declickL;
-                    outVoiceR += v.declickR;
-                    v.declickL = flushDenormal(v.declickL * declickDecay);
-                    v.declickR = flushDenormal(v.declickR * declickDecay);
-                }
-                dstL[n] += outVoiceL;
-                dstR[n] += outVoiceR;
+                const float noise = hasNoise ? nextNoiseSample(v) * noiseScale : 0.0f;
+                const float exc = highResExc ? (randBipolar(v.rng) * 1e-4f) : staticExc;
+                batch.oscRaw[n][lane] = osc1 * osc1MixGain + osc2 * osc2MixGain;
+                batch.noiseExc[n][lane] = noise + exc;
             }
-            v.vcf.s1 = flushDenormal(v.vcf.s1);
-            v.vcf.s2 = flushDenormal(v.vcf.s2);
-            v.vcf.s3 = flushDenormal(v.vcf.s3);
-            v.vcf.s4 = flushDenormal(v.vcf.s4);
-            v.pinkB0 = flushDenormal(v.pinkB0);
-            v.pinkB1 = flushDenormal(v.pinkB1);
-            v.pinkB2 = flushDenormal(v.pinkB2);
-            v.pinkLow = flushDenormal(v.pinkLow);
+            if (hasNoise) {
+                v.pinkB0 = flushDenormal(v.pinkB0);
+                v.pinkB1 = flushDenormal(v.pinkB1);
+                v.pinkB2 = flushDenormal(v.pinkB2);
+                v.pinkLow = flushDenormal(v.pinkLow);
+            }
+
+            // Stage B queue: pack lane into 4-voice parallel SSE2 VCF + Body + Pan batch
+            batch.voiceIdx[lane] = vi;
+            batch.startG[lane] = startG;
+            batch.dG[lane] = (targetG - startG) * invOsChunk;
+            batch.startSmallG[lane] = startSmallG;
+            batch.dg[lane] = (targetSmallG - startSmallG) * invOsChunk;
+            const bool hasRes = (k4 > 1e-4f);
+            batch.k4Eff[lane] = hasRes ? k4 : 0.0f;
+            batch.anyResonance = batch.anyResonance || hasRes;
+            batch.y4Scale[lane] = 1.0f + resCurve * 0.55f;
+            batch.y2Scale[lane] = 1.0f - resCurve * 0.20f;
+            batch.startPoleMix[lane] = startPoleMix;
+            batch.dPoleMix[lane] = (nextPoleMix - startPoleMix) * invOsChunk;
+            batch.startGL[lane] = startGainL;
+            batch.dgL[lane] = (targetGainL - startGainL) * invOsChunk;
+            batch.startGR[lane] = startGainR;
+            batch.dgR[lane] = (targetGainR - startGainR) * invOsChunk;
+            batch.startGLoL[lane] = startLoGainL;
+            batch.dgLoL[lane] = (targetLoGainL - startLoGainL) * invOsChunk;
+            batch.startGLoR[lane] = startLoGainR;
+            batch.dgLoR[lane] = (targetLoGainR - startLoGainR) * invOsChunk;
+            batch.s1[lane] = v.vcf.s1;
+            batch.s2[lane] = v.vcf.s2;
+            batch.s3[lane] = v.vcf.s3;
+            batch.s4[lane] = v.vcf.s4;
+            batch.stealFade[lane] = v.stealFade;
+            batch.anyStealFade = batch.anyStealFade || (v.stealFade < 1.0f);
+            batch.declickL[lane] = v.declickL;
+            batch.declickR[lane] = v.declickR;
+            batch.anyDeclick = batch.anyDeclick || (std::max(std::abs(v.declickL), std::abs(v.declickR)) > 1e-7f);
+            batch.filterBody[lane] = filterBody;
+            batch.anyFilterBody = batch.anyFilterBody || filterBody;
+            batch.allFilterBody = batch.allFilterBody && filterBody;
+            if (filterBody) {
+                batch.bodyGain[lane] = v.body.gain;
+                batch.bodyTarget[lane] = v.body.target;
+                batch.bodyStep[lane] = v.body.step;
+                batch.bodyBand[lane] = v.body.band;
+                batch.bodyLow[lane] = v.body.low;
+                batch.bodySubBand[lane] = v.body.subBand;
+                batch.bodySubLow[lane] = v.body.subLow;
+                batch.bodyK[lane] = v.body.k;
+                batch.bodyKs[lane] = v.body.ks;
+                batch.bodyM[lane] = v.body.m;
+                batch.bodyMs[lane] = v.body.ms;
+                batch.bodyInv[lane] = v.body.inv;
+                batch.anyBodyDual = batch.anyBodyDual || (v.body.ks != 0.0f);
+            } else {
+                batch.bodyGain[lane] = batch.bodyTarget[lane] = batch.bodyStep[lane] = 0.0f;
+                batch.bodyBand[lane] = batch.bodyLow[lane] = batch.bodySubBand[lane] = batch.bodySubLow[lane] = 0.0f;
+                batch.bodyK[lane] = batch.bodyKs[lane] = batch.bodyM[lane] = 0.0f;
+                batch.bodyMs[lane] = 1.0f;
+                batch.bodyInv[lane] = 0.5f;
+            }
+            batch.dstL[lane] = dstL;
+            batch.dstR[lane] = dstR;
+            ++batch.count;
+            if (batch.count == 4) {
+                flushBatch();
+            }
         }
+        flushBatch();
 
         // Update global mod caches for next chunk
         if (activeCount > 0) {
@@ -3309,7 +4019,7 @@ void Dm12Engine::renderMultiOut(float *mainL, float *mainR,
         if (hpfActive) {
             if (effHpf != cachedEffHpf_) {
                 cachedEffHpf_ = effHpf;
-                const float hpfHz = 20.0f * std::pow(100.0f, effHpf);
+                const float hpfHz = 20.0f * fastExp2f(6.64385619f * effHpf);
                 const float hpfG = std::tan(kPi * std::min(hpfHz, static_cast<float>(sampleRate_) * 0.4f) * invSampleRate_);
                 cachedHpfA_ = hpfG / (1.0f + hpfG);
             }

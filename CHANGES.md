@@ -1,5 +1,9 @@
 # OpenAM-DM12 changes
 
+## 1.2.0
+- Vectorized the 4-pole implicit OTA ZDF filter, resonance predictor, saturation stages, and Analog Unison Body resonator 4 voices wide in SSE2 (`__m128`) using cleared-fraction Newton-Raphson updates and refined reciprocals (`0` serial divisions per sample), cutting polyphonic real-time CPU load by ~4.5x.
+- Precomputed oscillator phase reciprocals and 2-edge split-pulse BLEP interval lookups, pre-compiled active mod-matrix slots, replaced control-rate `std::pow`/`std::exp2` calls with algebraic powers and degree-5 minimax `fastExp2f`, and enabled `ClangCL` (`-O3`) on Windows builds.
+
 ## 1.1.9
 - Display the plugin version (`v1.1.9`) in the bottom-right corner of the hover info bar, clear of hover text and the window resize grip.
 - Exclude Python helper processes (`python`, `python3*`, `pythonw`) from last-session state persistence.

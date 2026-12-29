@@ -33,7 +33,11 @@ add_library(dm12_core STATIC
 set_target_properties(dm12_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(dm12_core PUBLIC dsp)
 if(MSVC)
-    target_compile_options(dm12_core PRIVATE /O2 /W4)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(dm12_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O2 /clang:-O3> /W4)
+    else()
+        target_compile_options(dm12_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O2> /W4)
+    endif()
 else()
     target_compile_options(dm12_core PRIVATE -O3 -Wall -Wextra -Wshadow)
 endif()
@@ -153,6 +157,12 @@ if(OPENAMDM12_BUILD_PLUGIN)
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_REPORT_APP_USAGE=0)
 
+    set(OPENAMDM12_LTO_FLAGS juce::juce_recommended_lto_flags)
+    if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(OpenAMDM12 PUBLIC $<$<NOT:$<CONFIG:Debug>>:/O2 /clang:-O3>)
+        set(OPENAMDM12_LTO_FLAGS "")
+    endif()
+
     target_link_libraries(OpenAMDM12
         PRIVATE
             dm12_core
@@ -161,7 +171,7 @@ if(OPENAMDM12_BUILD_PLUGIN)
             $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags
-            juce::juce_recommended_lto_flags)
+            ${OPENAMDM12_LTO_FLAGS})
 
     openam_configure_audio_drivers(OpenAMDM12)
     openam_attach_low_latency_standalone(OpenAMDM12 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
