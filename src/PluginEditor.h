@@ -5,7 +5,6 @@
 #include "PluginProcessor.h"
 #include "suite/ExtendedSettingsDialog.h"
 #include "suite/PatchBrowserComponent.h"
-#include "suite/SectionZoom.h"
 #include "suite/SuiteToolbar.h"
 #include "ui/Dm12Lcd.h"
 #include "ui/Dm12Look.h"
@@ -124,7 +123,6 @@ private:
 
     void timerCallback() override;
     void buildControls();
-    void configureSectionZoom();
     void applyUiSettings(const suite::ExtendedSettings &s, bool updateWindowSize);
     void updateWindowGeometryForScale(float scale);
     int topChromeHeight() const noexcept;
@@ -170,12 +168,11 @@ private:
     juce::Image chassisBg_;
     dm12ui::Dm12LcdState lcdState_;
 
-    // Docked studio chrome + zoomed panel viewport
+    // Docked studio chrome + panel viewport
     std::unique_ptr<suite::SuiteToolbar> toolbar_;
     std::unique_ptr<MacroStripComponent> macroStrip_;
     juce::Component panelViewport_;
     std::unique_ptr<PanelCanvas> panelCanvas_;
-    std::unique_ptr<szoom::Driver> sectionZoom_;
     suite::HoverInfoBar hoverBar_;
     std::unique_ptr<suite::PatchBrowserComponent> browserOverlay_;
     std::unique_ptr<suite::ExtendedSettingsDialog> settingsOverlay_;

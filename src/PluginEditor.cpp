@@ -76,7 +76,7 @@ juce::Colour dm12BrandAccent(suite::UiTheme theme) noexcept
 } // namespace
 
 // ============================================================================
-// Inner PanelCanvas (logical 1600 x 620 or 1600 x 336 transformed by szoom::Driver)
+// Inner PanelCanvas (logical 1600 x 620 or 1600 x 336)
 // ============================================================================
 class OpenAmDm12Editor::PanelCanvas final : public juce::Component,
                                             public juce::SettableTooltipClient {
@@ -476,27 +476,13 @@ OpenAmDm12Editor::OpenAmDm12Editor(OpenAmDm12Processor &processor)
     addChildComponent(*macroStrip_);
     macroStrip_->setVisible(macroStripVisible_);
 
-    // 2. Clipped panel viewport hosting logical PanelCanvas + szoom::Driver
+    // 2. Clipped panel viewport hosting logical PanelCanvas
     panelViewport_.setInterceptsMouseClicks(false, true);
     addAndMakeVisible(panelViewport_);
 
     panelCanvas_ = std::make_unique<PanelCanvas>(*this);
     panelCanvas_->setBounds(0, 0, dm12ui::PANEL_W, activePanelLogicalHeight());
     panelViewport_.addAndMakeVisible(*panelCanvas_);
-
-    sectionZoom_ = std::make_unique<szoom::Driver>(
-        panelViewport_, *panelCanvas_,
-        static_cast<float>(dm12ui::PANEL_W),
-        static_cast<float>(activePanelLogicalHeight()),
-        juce::Colour(0xFF5CEBFF),
-        juce::Colour(0xFFEAF2F8),
-        juce::Colour(0xFF282D35),
-        juce::Colour(0xFF14171C));
-    sectionZoom_->setReducedMotion(reducedMotion_);
-    sectionZoom_->onTabPopupMenu = [this](int sectionIdx, const juce::MouseEvent &ev) {
-        showSectionContextMenu(sectionIdx, ev.getScreenPosition());
-    };
-    configureSectionZoom();
 
     // 3. Bottom HoverInfoBar
     addChildComponent(hoverBar_);
@@ -532,7 +518,6 @@ OpenAmDm12Editor::~OpenAmDm12Editor()
     processor_.triggerAutoAudition(false);
     settingsOverlay_.reset();
     browserOverlay_.reset();
-    sectionZoom_.reset();
     panelCanvas_.reset();
     macroStrip_.reset();
     toolbar_.reset();
@@ -654,15 +639,8 @@ void OpenAmDm12Editor::applyUiSettings(const suite::ExtendedSettings &s, bool up
     if (settingsOverlay_ != nullptr) {
         settingsOverlay_->setTheme(th);
     }
-    if (sectionZoom_ != nullptr) {
-        sectionZoom_->setReducedMotion(reducedMotion_);
-        if (kbChanged) {
-            sectionZoom_->zoomTo(-1);
-            const int ph = activePanelLogicalHeight();
-            sectionZoom_->setPanelSize(static_cast<float>(dm12ui::PANEL_W), static_cast<float>(ph));
-            panelCanvas_->setBounds(0, 0, dm12ui::PANEL_W, ph);
-            configureSectionZoom();
-        }
+    if (kbChanged && panelCanvas_ != nullptr) {
+        panelCanvas_->setBounds(0, 0, dm12ui::PANEL_W, activePanelLogicalHeight());
     }
 
     if (updateWindowSize && (kbChanged || macroChanged || hoverChanged)) {
@@ -671,29 +649,6 @@ void OpenAmDm12Editor::applyUiSettings(const suite::ExtendedSettings &s, bool up
         resized();
     }
     panelCanvas_->repaint();
-}
-
-void OpenAmDm12Editor::configureSectionZoom()
-{
-    if (sectionZoom_ == nullptr) {
-        return;
-    }
-    std::vector<szoom::Section> secs = {
-        {{104.0f,  40.0f, 132.0f, 200.0f}, {122.0f,  41.0f,  96.0f, 19.0f}}, // 0: ARP/SEQ
-        {{236.0f,  40.0f,  94.0f, 200.0f}, {254.0f,  41.0f,  58.0f, 19.0f}}, // 1: LFO 1
-        {{388.0f,  40.0f,  92.0f, 200.0f}, {406.0f,  41.0f,  58.0f, 19.0f}}, // 2: LFO 2
-        {{480.0f,  40.0f, 244.0f, 200.0f}, {554.0f,  41.0f,  96.0f, 19.0f}}, // 3: OSC 1 & 2
-        {{724.0f,  40.0f, 316.0f, 200.0f}, {728.0f,  42.0f, 164.0f, 18.0f}}, // 4: LCD / MOD
-        {{1040.0f, 40.0f,  48.0f, 200.0f}, {1041.0f, 41.0f,  46.0f, 19.0f}}, // 5: POLY
-        {{1088.0f, 40.0f, 174.0f, 200.0f}, {1146.0f, 41.0f,  58.0f, 19.0f}}, // 6: VCF
-        {{1262.0f, 40.0f,  48.0f, 200.0f}, {1263.0f, 41.0f,  46.0f, 19.0f}}, // 7: VCA
-        {{1310.0f, 40.0f,  48.0f, 200.0f}, {1311.0f, 41.0f,  46.0f, 19.0f}}, // 8: HPF
-        {{1358.0f, 40.0f, 200.0f, 200.0f}, {1410.0f, 41.0f,  96.0f, 19.0f}}, // 9: ENVELOPES
-        keyboardVisible_
-            ? szoom::Section{{42.0f, 346.0f, 192.0f, 118.0f}, {114.0f, 349.0f, 48.0f, 16.0f}}
-            : szoom::Section{{744.0f, 288.0f, 430.0f, 38.0f}, {748.0f, 297.0f, 50.0f, 18.0f}}, // 10: UNISON
-    };
-    sectionZoom_->setSections(std::move(secs));
 }
 
 void OpenAmDm12Editor::buildControls()
@@ -1874,8 +1829,9 @@ void OpenAmDm12Editor::resized()
         hoverBar_.setBounds(area.removeFromBottom(suite::HoverInfoBar::kBarHeight));
     }
     panelViewport_.setBounds(area);
-    if (sectionZoom_ != nullptr) {
-        sectionZoom_->resized();
+    if (panelCanvas_ != nullptr) {
+        const float panelScale = static_cast<float>(panelViewport_.getWidth()) / static_cast<float>(dm12ui::PANEL_W);
+        panelCanvas_->setTransform(juce::AffineTransform::scale(panelScale));
     }
     const auto overlayBounds = getLocalBounds().withTrimmedTop(suite::SuiteToolbar::kBarHeight);
     if (browserOverlay_ != nullptr && browserOverlay_->isVisible()) {
@@ -2344,6 +2300,28 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
                 return;
             }
             showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(lcdOff), e.getScreenPosition());
+            return;
+        }
+        const juce::Rectangle<float> unisonTab = keyboardVisible_
+            ? juce::Rectangle<float>{114.0f, 349.0f, 48.0f, 16.0f}
+            : juce::Rectangle<float>{748.0f, 297.0f, 50.0f, 18.0f};
+        const std::array<juce::Rectangle<float>, 11> sectionTabs{{
+            {122.0f, 41.0f, 96.0f, 19.0f},
+            {254.0f, 41.0f, 58.0f, 19.0f},
+            {406.0f, 41.0f, 58.0f, 19.0f},
+            {554.0f, 41.0f, 96.0f, 19.0f},
+            {728.0f, 42.0f, 164.0f, 18.0f},
+            {1041.0f, 41.0f, 46.0f, 19.0f},
+            {1146.0f, 41.0f, 58.0f, 19.0f},
+            {1263.0f, 41.0f, 46.0f, 19.0f},
+            {1311.0f, 41.0f, 46.0f, 19.0f},
+            {1410.0f, 41.0f, 96.0f, 19.0f},
+            unisonTab,
+        }};
+        const auto tabIt = std::find_if(sectionTabs.begin(), sectionTabs.end(),
+                                        [p](const juce::Rectangle<float> &r) { return r.contains(p); });
+        if (tabIt != sectionTabs.end()) {
+            showSectionContextMenu(static_cast<int>(std::distance(sectionTabs.begin(), tabIt)), e.getScreenPosition());
             return;
         }
         return; // Strictly ignore any other right/Alt clicks
@@ -2871,10 +2849,6 @@ bool OpenAmDm12Editor::keyPressed(const juce::KeyPress &key)
             }
             processor_.triggerAutoAudition(false);
             browserOverlay_->setVisible(false);
-            return true;
-        }
-        if (sectionZoom_ != nullptr && sectionZoom_->zoomedSection() >= 0) {
-            sectionZoom_->zoomTo(-1);
             return true;
         }
         processor_.uiPanic();
