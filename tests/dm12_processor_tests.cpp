@@ -1125,6 +1125,49 @@ void testWave3ParamRoundTripCcResetSettingsAndStress(const juce::File &tmpDir)
     }
 }
 
+void testMidiLearnRoutingAndChannelModeGuard(const juce::File &tmpDir)
+{
+    auto proc = initPatchProcessor(tmpDir, 256);
+    auto &ccMap = proc->midiCc();
+    juce::AudioBuffer<float> audio(2, 256);
+
+    proc->setRawParamFromUi(dm12::P_VCF_FREQ, 128);
+    ccMap.startLearn("vcf_freq");
+    check(ccMap.isLearning("vcf_freq") && ccMap.learningDisplayName().isNotEmpty(),
+          "MIDI Learn arms vcf_freq with non-empty display name");
+
+    // CC 120, 121, 123 (channel mode messages) must never hijack armed MIDI Learn and must still silence/reset voices.
+    juce::MidiBuffer modeMidi;
+    modeMidi.addEvent(on(60), 0);
+    modeMidi.addEvent(cc(123, 0), 32);
+    modeMidi.addEvent(cc(121, 0), 64);
+    modeMidi.addEvent(cc(120, 0), 96);
+    proc->processBlock(audio, modeMidi);
+    check(ccMap.isLearning("vcf_freq") && ccMap.assignment("vcf_freq") == -1,
+          "CC 120/121/123 must not hijack armed MIDI Learn");
+    check(proc->getTelemetrySnapshot().activeVoiceCount == 0,
+          "CC 120/123 still silence notes while MIDI Learn is armed");
+
+    // Incoming CC 0 (Bank Select MSB) is captured cleanly through processBlock and immediately applied.
+    juce::MidiBuffer learnMidi;
+    learnMidi.addEvent(cc(0, 127), 0);
+    proc->processBlock(audio, learnMidi);
+    check(!ccMap.isLearning() && ccMap.assignment("vcf_freq") == 0,
+          "MIDI Learn captures CC 0 through processBlock");
+    check(proc->getRawParam(dm12::P_VCF_FREQ) == 255,
+          "Captured CC 0 value (127) is immediately applied to vcf_freq (raw 255)");
+    check(ccMap.flushHostNotification() && !ccMap.flushHostNotification(),
+          "flushHostNotification fires once after MIDI Learn capture");
+
+    // Unlearn clears mapping, restores host value, and prevents subsequent CC 0 from modulating vcf_freq.
+    ccMap.assignCc("vcf_freq", -1);
+    juce::MidiBuffer afterUnlearn;
+    afterUnlearn.addEvent(cc(0, 0), 0);
+    proc->processBlock(audio, afterUnlearn);
+    check(ccMap.assignment("vcf_freq") == -1 && proc->getRawParam(dm12::P_VCF_FREQ) == 128,
+          "Unlearn removes CC 0 binding cleanly");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -1147,6 +1190,7 @@ int main()
     testTailLength(tmpDir);
     testDragExportsReplaceFiles();
     testWave3ParamRoundTripCcResetSettingsAndStress(tmpDir);
+    testMidiLearnRoutingAndChannelModeGuard(tmpDir);
 
     tmpDir.deleteRecursively();
 

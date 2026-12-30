@@ -1176,19 +1176,21 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
             }
         } else if (msg.isController()) {
             const int cc = msg.getControllerNumber();
-            int val = msg.getControllerValue();
-            if (cc == 0) {
-                midiBankMsb_ = val;
-            } else if (cc == 32) {
-                midiBankLsb_ = val;
-            } else if (cc == 64 && rt.sustainInverted) {
-                val = 127 - val;
+            const int rawVal = msg.getControllerValue();
+            if (cc >= 120) {
+                if (cc == 120 || cc == 123) {
+                    for (auto &a : activeNotesUi_) a.store(0, std::memory_order_relaxed);
+                }
+                engine_.handleMidiCc(cc, rawVal, ch0);
+                continue;
             }
+
+            const int engineVal = (cc == 64 && rt.sustainInverted) ? (127 - rawVal) : rawVal;
 
             // Lock-free MIDI Learn / CC Mapping interception (respects Lock Param!)
             const bool wasLearning = midiCc_.isLearning();
             const bool hasUserMapping = midiCc_.hasMapping(cc);
-            const bool mappedApplied = midiCc_.applyCc(cc, val);
+            const bool mappedApplied = midiCc_.applyCc(cc, rawVal);
             if (mappedApplied) {
                 midiCc_.drainDirtyOverrides([this](const juce::String &pid, float effVal) noexcept {
                     const auto it = paramIdToOffset_.find(pid);
@@ -1250,7 +1252,16 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
                 });
             }
 
-            // Respect Lock Param on built-in GM CCs (5, 7, 71, 72, 73, 74) and never fall through if user mapped this CC
+            const bool handledByMapping = wasLearning || hasUserMapping || mappedApplied;
+            if (!handledByMapping) {
+                if (cc == 0)
+                    midiBankMsb_ = rawVal;
+                if (cc == 32)
+                    midiBankLsb_ = rawVal;
+            }
+
+            // Respect Lock Param on built-in GM CCs (5, 7, 71, 72, 73, 74) and never fall through if user mapped/learned this CC.
+            // Sustain pedal-up still releases held voices so lifting the pedal while learning never sticks notes.
             const bool builtInTargetLocked =
                 (cc == 5  && midiCc_.isLocked(dm12::paramMeta(dm12::P_PORTA_TIME).id))
                 || (cc == 7  && midiCc_.isLocked(kMasterVolId))
@@ -1259,9 +1270,9 @@ void OpenAmDm12Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::M
                 || (cc == 73 && midiCc_.isLocked(dm12::paramMeta(dm12::P_ENV1_A).id))
                 || (cc == 74 && !(rt.mpeEnabled && ch0 > 0) && midiCc_.isLocked(dm12::paramMeta(dm12::P_VCF_FREQ).id));
 
-            const bool isAlwaysPassCc = (cc == 64 || cc == 98 || cc == 99 || cc == 100 || cc == 101 || cc == 6 || cc == 38 || cc >= 120);
-            if ((!wasLearning || isAlwaysPassCc) && !builtInTargetLocked && (!hasUserMapping || isAlwaysPassCc)) {
-                engine_.handleMidiCc(cc, val, ch0);
+            const bool sustainReleasePass = (cc == 64 && engineVal < 64);
+            if ((!handledByMapping || sustainReleasePass) && !builtInTargetLocked) {
+                engine_.handleMidiCc(cc, engineVal, ch0);
             }
         } else if (msg.isAllNotesOff()) {
             engine_.allNotesOff();

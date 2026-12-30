@@ -247,6 +247,7 @@ private:
     float lastTelemPitchWheel_ = -2.0f;
     bool lastBannerVisible_ = false;
     bool toolbarSyncedOnce_ = false;
+    bool wasLearningHover_ = false;
 
     std::unique_ptr<juce::FileChooser> activeChooser_;
 

@@ -1896,6 +1896,19 @@ void OpenAmDm12Editor::timerCallback()
         settingsOverlay_->refreshLiveStatus();
     }
 
+    if (hoverBarVisible_) {
+        const bool isLearning = processor_.midiCc().isLearning();
+        if (isLearning) {
+            hoverBar_.setInfo(processor_.midiCc().learningDisplayName(), {}, -1, false, true,
+                              "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+            wasLearningHover_ = true;
+        }
+        if (!isLearning && wasLearningHover_) {
+            wasLearningHover_ = false;
+            hoverBar_.clearInfo();
+        }
+    }
+
     // Idle repaint gating: zero repaints at idle; steady refresh only when voices, controls, or banners change.
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const bool bannerVis = lcdState_.transientBanner.isNotEmpty() && nowSec < lcdState_.bannerExpireTime;
@@ -1928,6 +1941,13 @@ void OpenAmDm12Editor::timerCallback()
 void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
 {
     if (!hoverBarVisible_ && !tooltipsEnabled_) {
+        return;
+    }
+
+    if (hoverBarVisible_ && processor_.midiCc().isLearning()) {
+        hoverBar_.setInfo(processor_.midiCc().learningDisplayName(), {}, -1, false, true,
+                          "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        wasLearningHover_ = true;
         return;
     }
 
@@ -2007,10 +2027,12 @@ void OpenAmDm12Editor::updateHoverInfoAt(juce::Point<float> p)
     if (hoveredButton_ >= 0 && hoveredButton_ < static_cast<int>(buttons_.size())) {
         const auto &b = buttons_[static_cast<size_t>(hoveredButton_)];
         if (b.action == BtnAction::UnisonOn) {
+            const auto polyPid = OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE);
             emitHover("Unison On/Off", processor_.isUnisonActive() ? "ON" : "OFF",
-                      processor_.midiCc().assignment(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE)),
-                      processor_.midiCc().isLocked(OpenAmDm12Processor::paramIdForOffset(dm12::P_POLY_MODE)),
-                      false, "Toggle Unison stack On/Off (right-click = Poly Mode Lock / CC)");
+                      processor_.midiCc().assignment(polyPid),
+                      processor_.midiCc().isLocked(polyPid),
+                      processor_.midiCc().isLearning(polyPid),
+                      "Toggle Unison stack On/Off (right-click = Poly Mode Lock / CC)");
             return;
         }
         if (b.action == BtnAction::UnisonPoly) {
@@ -2139,7 +2161,9 @@ void OpenAmDm12Editor::panelMouseExit(const juce::MouseEvent &)
     hoveredRotary_ = hoveredVol_ = hoveredPorta_ = hoveredPitch_ = hoveredMod_ = false;
     hoveredUniVoices_ = hoveredUniDetune_ = hoveredUniSpread_ = false;
     hoveredKeyMidi_ = -1;
-    hoverBar_.clearInfo();
+    if (!processor_.midiCc().isLearning()) {
+        hoverBar_.clearInfo();
+    }
     if (panelCanvas_ != nullptr) {
         panelCanvas_->setTooltip({});
     }
@@ -2166,6 +2190,13 @@ void OpenAmDm12Editor::panelMouseDown(const juce::MouseEvent &e)
                 const int off = resolveFaderParamOffset(f);
                 if (off >= 0 && off < dm12::RAW_PROGRAM_SIZE) {
                     showParamContextMenu(OpenAmDm12Processor::paramIdForOffset(off), e.getScreenPosition());
+                    return;
+                }
+                if (f.specialKind == 1) {
+                    const int act = dm12ui::selectedLcdCustomAction(lcdState_);
+                    if (act == 3) showParamContextMenu(OpenAmDm12Processor::kOctaveShiftId, e.getScreenPosition());
+                    if (act == 17) showParamContextMenu(OpenAmDm12Processor::kUnisonVoicesId, e.getScreenPosition());
+                    if (act == 18) showParamContextMenu(OpenAmDm12Processor::kUnisonPolyId, e.getScreenPosition());
                 }
                 return;
             }
@@ -2838,6 +2869,10 @@ void OpenAmDm12Editor::releaseAllPerformanceInputs()
 bool OpenAmDm12Editor::keyPressed(const juce::KeyPress &key)
 {
     if (key == juce::KeyPress::escapeKey) {
+        if (processor_.midiCc().isLearning()) {
+            processor_.midiCc().cancelLearn();
+            return true;
+        }
         if (settingsOverlay_ != nullptr && settingsOverlay_->isVisible()) {
             settingsOverlay_->setVisible(false);
             return true;

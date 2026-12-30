@@ -1,5 +1,9 @@
 # OpenAM-DM12 changes
 
+## 1.2.1
+- Added interactive MIDI Learn and MIDI Unlearn directly to every parameter context menu (including multi-parameter and all-parameter menus) with an on-editor learning banner, Escape/click cancel, learned confirmation readout, and live hover-bar status.
+- Guarded MIDI Learn against channel mode messages (CC 120/121/123) so DAW transport stop never hijacks armed learn while keeping Panic, Reset All Controllers, and All Notes Off working, and prevented learned or mapped CCs (including CC 0/32/64/1/7) from double-triggering built-in handlers.
+
 ## 1.2.0
 - Vectorized the 4-pole implicit OTA ZDF filter, resonance predictor, saturation stages, and Analog Unison Body resonator 4 voices wide in SSE2 (`__m128`) using cleared-fraction Newton-Raphson updates and refined reciprocals (`0` serial divisions per sample), cutting polyphonic real-time CPU load by ~4.5x.
 - Precomputed oscillator phase reciprocals and 2-edge split-pulse BLEP interval lookups, pre-compiled active mod-matrix slots, replaced control-rate `std::pow`/`std::exp2` calls with algebraic powers and degree-5 minimax `fastExp2f`, and enabled `ClangCL` (`-O3`) on Windows builds.
